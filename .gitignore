@@ -1,0 +1,29 @@
+
+# AD7982 数据采集项目特定忽略
+
+# 采集的数据文件
+*.bin
+*.dat
+*.raw
+data_*.bin
+channel_*.bin
+samples_*.dat
+
+# 大型数据目录
+/data/
+/samples/
+/recordings/
+/output/
+
+# 性能测试结果
+benchmark_*.txt
+performance_*.log
+
+# 硬件配置文件 (可能包含敏感信息)
+hardware_config.json
+device_settings.json
+
+# 临时采集文件
+temp_*.bin
+test_*.dat
+

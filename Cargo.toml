@@ -1,0 +1,10 @@
+[package]
+name = "ad7982_iio_acquire"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+libiio = "0.3"
+anyhow = "1.0"
+memmap2 = "0.9"
+ctrlc = "3.4"
