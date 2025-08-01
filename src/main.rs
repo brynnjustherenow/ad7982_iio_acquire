@@ -26,6 +26,13 @@ pub const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
 pub const PWM_CHIPS: [u32; 3] = [0, 0, 0];
 pub const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
 
+// 新增：高性能配置
+pub const DMA_BUFFER_SIZE: usize = 1_000_000;  // 1MB DMA缓冲区
+pub const IIO_TIMEOUT_MS: u32 = 1000;  // IIO超时时间
+pub const OPTIMIZED_BATCH_SIZE: usize = 50_000;  // 优化批量大小
+pub const CPU_AFFINITY: bool = true;  // CPU亲和性优化
+pub const REALTIME_PRIORITY: bool = true;  // 实时优先级
+
 // 全局停止标志
 pub static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 
@@ -173,6 +180,217 @@ impl Drop for IioDevice {
         // 清理GPIO资源
         if let Some(ref pin) = self.cnv_pin {
             let _ = pin.unexport();
+        }
+        
+        // 禁用缓冲区
+        if !self.device_path.starts_with("test_") {
+            let enable_path = format!("{}/buffer/enable", self.device_path);
+            let _ = std::fs::write(&enable_path, "0");
+        }
+    }
+}
+
+// 新增：高性能IIO设备结构
+struct HighPerformanceIioDevice {
+    device_path: String,
+    cnv_pin: Option<Pin>,
+    buffer_fd: Option<i32>,  // 字符设备文件描述符
+    mmap_buffer: Option<*mut u8>,  // 内存映射缓冲区
+    buffer_size: usize,
+}
+
+impl HighPerformanceIioDevice {
+    fn new(device_name: &str, cnv_gpio: Option<u64>) -> Result<Self> {
+        let device_path = if device_name.starts_with("test_") {
+            device_name.to_string()
+        } else {
+            format!("/sys/bus/iio/devices/{}", device_name)
+        };
+        
+        let cnv_pin = if let Some(gpio_num) = cnv_gpio {
+            let pin = Pin::new(gpio_num);
+            pin.export()?;
+            pin.set_direction(Direction::Out)?;
+            pin.set_value(0)?;
+            Some(pin)
+        } else {
+            None
+        };
+        
+        Ok(HighPerformanceIioDevice {
+            device_path,
+            cnv_pin,
+            buffer_fd: None,
+            mmap_buffer: None,
+            buffer_size: DMA_BUFFER_SIZE,
+        })
+    }
+    
+    // 高性能缓冲区设置
+    fn setup_high_performance_buffer(&mut self) -> Result<()> {
+        if self.device_path.starts_with("test_") {
+            return Ok(());
+        }
+        
+        // 启用通道
+        let scan_elements_path = format!("{}/scan_elements", self.device_path);
+        if Path::new(&scan_elements_path).exists() {
+            let enable_path = format!("{}/in_voltage0_en", scan_elements_path);
+            std::fs::write(&enable_path, "1")?;
+        }
+        
+        // 设置大缓冲区
+        let buffer_path = format!("{}/buffer", self.device_path);
+        if Path::new(&buffer_path).exists() {
+            let length_path = format!("{}/length", buffer_path);
+            std::fs::write(&length_path, self.buffer_size.to_string())?;
+            
+            // 启用缓冲区
+            let enable_path = format!("{}/enable", buffer_path);
+            std::fs::write(&enable_path, "1")?;
+            
+            // 打开字符设备进行mmap
+            let dev_path = format!("/dev/iio:device{}", 
+                self.device_path.chars().last().unwrap_or('0'));
+            
+            if Path::new(&dev_path).exists() {
+                use std::os::unix::io::{AsRawFd, FromRawFd};
+                let file = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&dev_path)?;
+                
+                self.buffer_fd = Some(file.as_raw_fd());
+                
+                // 内存映射
+                unsafe {
+                    let mmap_ptr = nix::sys::mman::mmap(
+                        std::ptr::null_mut(),
+                        self.buffer_size,
+                        nix::sys::mman::ProtFlags::PROT_READ | nix::sys::mman::ProtFlags::PROT_WRITE,
+                        nix::sys::mman::MapFlags::MAP_SHARED,
+                        file.as_raw_fd(),
+                        0,
+                    )? as *mut u8;
+                    
+                    self.mmap_buffer = Some(mmap_ptr);
+                }
+                
+                println!("通道 {} 高性能缓冲区已设置: {} MB", 
+                         self.device_path.chars().last().unwrap_or('0'),
+                         self.buffer_size / 1024 / 1024);
+            }
+        }
+        
+        Ok(())
+    }
+    
+    // 高性能数据读取
+    fn read_high_performance_data(&self, count: usize) -> Result<Vec<u8>> {
+        if self.device_path.starts_with("test_") {
+            // 测试模式
+            let mut data = Vec::with_capacity(count * 3);
+            let mut rng = rand::thread_rng();
+            for _ in 0..count {
+                let sample: u32 = (rng.gen::<f64>() * 262143.0) as u32;
+                let bytes = sample.to_le_bytes();
+                data.push(bytes[0]);
+                data.push(bytes[1]);
+                data.push(bytes[2]);
+            }
+            return Ok(data);
+        }
+        
+        if let Some(mmap_ptr) = self.mmap_buffer {
+            // 直接从mmap缓冲区读取
+            unsafe {
+                let data = std::slice::from_raw_parts(
+                    mmap_ptr, 
+                    count * 3
+                ).to_vec();
+                Ok(data)
+            }
+        } else {
+            // 回退到普通读取
+            self.read_buffer_data(count)
+        }
+    }
+    
+    // 原有的read_buffer_data方法
+    fn read_buffer_data(&self, count: usize) -> Result<Vec<u8>> {
+        if self.device_path.starts_with("test_") {
+            let mut data = Vec::with_capacity(count * 3);
+            let mut rng = rand::thread_rng();
+            for _ in 0..count {
+                let sample: u32 = (rng.gen::<f64>() * 262143.0) as u32;
+                let bytes = sample.to_le_bytes();
+                data.push(bytes[0]);
+                data.push(bytes[1]);
+                data.push(bytes[2]);
+            }
+            return Ok(data);
+        }
+        
+        let dev_path = format!("/dev/iio:device{}", 
+            self.device_path.chars().last().unwrap_or('0'));
+        
+        if Path::new(&dev_path).exists() {
+            let mut file = File::open(&dev_path)?;
+            let mut buffer = vec![0u8; count * 3];
+            file.read_exact(&mut buffer)?;
+            Ok(buffer)
+        } else {
+            let mut data = Vec::with_capacity(count * 3);
+            for _ in 0..count {
+                self.trigger_conversion()?;
+                std::thread::sleep(Duration::from_micros(1));
+                let sample: u32 = self.read_raw_value()? as u32;
+                let bytes = sample.to_le_bytes();
+                data.push(bytes[0]);
+                data.push(bytes[1]);
+                data.push(bytes[2]);
+            }
+            Ok(data)
+        }
+    }
+    
+    fn trigger_conversion(&self) -> Result<()> {
+        if let Some(ref pin) = self.cnv_pin {
+            pin.set_value(1)?;
+            std::thread::sleep(Duration::from_nanos(100));
+            pin.set_value(0)?;
+        }
+        Ok(())
+    }
+    
+    fn read_raw_value(&self) -> Result<u32> {
+        if self.device_path.starts_with("test_") {
+            let mut rng = rand::thread_rng();
+            return Ok((rng.gen::<f64>() * 262143.0) as u32);
+        }
+        
+        let raw_path = format!("{}/in_voltage0_raw", self.device_path);
+        let data = std::fs::read_to_string(&raw_path)?;
+        let value: u32 = data.trim().parse().unwrap_or(0);
+        Ok(value)
+    }
+}
+
+impl Drop for HighPerformanceIioDevice {
+    fn drop(&mut self) {
+        // 清理GPIO资源
+        if let Some(ref pin) = self.cnv_pin {
+            let _ = pin.unexport();
+        }
+        
+        // 清理mmap
+        if let Some(mmap_ptr) = self.mmap_buffer {
+            unsafe {
+                let _ = nix::sys::mman::munmap(
+                    mmap_ptr as *mut std::ffi::c_void,
+                    self.buffer_size,
+                );
+            }
         }
         
         // 禁用缓冲区
@@ -369,6 +587,83 @@ fn sysfs_acquisition_thread(
     }
     
     println!("sysfs ADC通道 {} 采集线程退出", channel_id);
+    Ok(())
+}
+
+// 新增：高性能采集线程
+fn high_performance_acquisition_thread(
+    channel_id: usize,
+    dev_name: String,
+    data_sender: mpsc::Sender<DataPacket>,
+    stats: Arc<PerformanceStats>,
+) -> Result<()> {
+    println!("🚀 启动高性能ADC通道 {} 采集线程 ({}MSPS)...", 
+             channel_id, SAMPLES_PER_SECOND as f64 / 1_000_000.0);
+    
+    // 创建高性能IIO设备
+    let cnv_gpio = match channel_id {
+        0 => Some(17),
+        1 => Some(18),  
+        2 => Some(19),
+        _ => None,
+    };
+    
+    let mut device = HighPerformanceIioDevice::new(&dev_name, cnv_gpio)?;
+    device.setup_high_performance_buffer()?;
+    
+    let mut sequence = 0u64;
+    let batch_size = OPTIMIZED_BATCH_SIZE;
+    let batch_interval = Duration::from_nanos(
+        (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
+    );
+    
+    // 设置线程CPU亲和性
+    if CPU_AFFINITY {
+        let target_core = channel_id % 4; // 分配到不同核心
+        if let Err(e) = nix::sched::sched_setaffinity(
+            nix::unistd::Pid::from_raw(0),
+            &nix::sched::CpuSet::from_iter([target_core])
+        ) {
+            eprintln!("线程 {} CPU亲和性设置失败: {}", channel_id, e);
+        }
+    }
+    
+    while !SHOULD_STOP.load(Ordering::Relaxed) {
+        let start_time = Instant::now();
+        
+        // 高性能批量读取
+        match device.read_high_performance_data(batch_size) {
+            Ok(data) => {
+                let packet = DataPacket {
+                    channel_id,
+                    sequence,
+                    timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
+                    data: data.clone(),
+                };
+                
+                if data_sender.send(packet).is_err() {
+                    break;
+                }
+                
+                stats.samples_collected.fetch_add(data.len() as u64, Ordering::Relaxed);
+                sequence += 1;
+            }
+            Err(e) => {
+                eprintln!("高性能通道 {} 采集错误: {}", channel_id, e);
+                stats.acquisition_errors.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+        }
+        
+        // 精确的采样率控制
+        let elapsed = start_time.elapsed();
+        if elapsed < batch_interval {
+            std::thread::sleep(batch_interval - elapsed);
+        }
+    }
+    
+    println!("高性能ADC通道 {} 采集线程退出", channel_id);
     Ok(())
 }
 
@@ -1008,6 +1303,34 @@ fn main() -> Result<()> {
         SHOULD_STOP.store(true, Ordering::Relaxed);
     })?;
     
+    // 新增：Linux性能优化
+    if CPU_AFFINITY {
+        // 设置CPU亲和性 - 绑定到特定CPU核心
+        let cpu_cores = vec![0, 1, 2]; // 使用前3个CPU核心
+        for &core in &cpu_cores {
+            if let Err(e) = nix::sched::sched_setaffinity(
+                nix::unistd::Pid::from_raw(0), // 当前进程
+                &nix::sched::CpuSet::from_iter([core])
+            ) {
+                eprintln!("CPU亲和性设置失败: {}", e);
+            }
+        }
+        println!("🔧 CPU亲和性已设置到核心: {:?}", cpu_cores);
+    }
+    
+    if REALTIME_PRIORITY {
+        // 设置实时优先级
+        if let Err(e) = nix::sched::sched_setscheduler(
+            nix::unistd::Pid::from_raw(0),
+            nix::sched::Policy::FIFO,
+            &nix::sched::SchedParam::new(50) // 高优先级
+        ) {
+            eprintln!("实时优先级设置失败: {}", e);
+        } else {
+            println!("⚡ 实时优先级已设置");
+        }
+    }
+    
     let test_mode = is_test_mode();
     
     if test_mode {
@@ -1058,8 +1381,9 @@ fn main() -> Result<()> {
                     eprintln!("模拟ADC通道 {} 采集线程错误: {}", i, e);
                 }
             } else {
-                if let Err(e) = sysfs_acquisition_thread(i, dev_name, sender, stats_clone) {
-                    eprintln!("通道 {} sysfs采集线程错误: {}", i, e);
+                // 使用高性能采集线程
+                if let Err(e) = high_performance_acquisition_thread(i, dev_name, sender, stats_clone) {
+                    eprintln!("高性能通道 {} 采集线程错误: {}", i, e);
                 }
             }
         });
