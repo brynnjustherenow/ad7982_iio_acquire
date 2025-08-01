@@ -24,13 +24,13 @@ const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
 // 全局停止标志
 static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 
-// 修正DataPacket结构
+// 修正DataPacket结构 - 使用u8存储24位数据
 #[derive(Debug, Clone)]
 struct DataPacket {
     channel_id: usize,
     sequence: u64,
     timestamp: f64,
-    data: Vec<u16>,
+    data: Vec<u8>, // 使用u8，每3个字节表示一个24位样本
 }
 
 // IIO设备路径配置
@@ -363,7 +363,7 @@ fn sysfs_acquisition_thread(
     Ok(())
 }
 
-// 模拟ADC数据生成器
+// 模拟ADC数据生成器 - 重写以匹配24位u8逻辑
 struct MockAdcGenerator {
     channel_id: usize,
     frequency: f64,        // 信号频率
@@ -377,68 +377,58 @@ impl MockAdcGenerator {
     fn new(channel_id: usize, sample_rate: u32) -> Self {
         // 每个通道不同的测试信号
         let (frequency, amplitude) = match channel_id {
-            0 => (1000.0, 30000.0),    // 1kHz正弦波
-            1 => (5000.0, 25000.0),    // 5kHz正弦波  
-            2 => (10000.0, 20000.0),   // 10kHz正弦波
-            _ => (1000.0, 30000.0),
+            0 => (1000.0, 100000.0),   // 1kHz正弦波
+            1 => (5000.0, 80000.0),    // 5kHz正弦波  
+            2 => (10000.0, 60000.0),   // 10kHz正弦波
+            _ => (1000.0, 100000.0),
         };
         
         Self {
             channel_id,
             frequency,
             amplitude,
-            noise_level: 1000.0,
+            noise_level: 5000.0,
             sample_count: 0,
             sample_rate,
         }
     }
     
-    // 生成下一个样本
-    fn next_sample(&mut self) -> u16 {
-        let t = self.sample_count as f64 / self.sample_rate as f64;
-        
-        // 基础信号：正弦波
-        let signal = self.amplitude * (2.0 * std::f64::consts::PI * self.frequency * t).sin();
-        
-        // 添加噪声
-        let noise = (rand::random::<f64>() - 0.5) * self.noise_level;
-        
-        // 添加一些复杂波形
-        let harmonic = 0.1 * self.amplitude * (4.0 * std::f64::consts::PI * self.frequency * t).sin();
-        
-        let total = signal + noise + harmonic + 32768.0; // 偏移到正数范围
-        
-        self.sample_count += 1;
-        
-        // 限制到18位ADC范围 (0-262143)
-        total.clamp(0.0, 262143.0) as u16
-    }
-    
-    // 批量生成样本
+    // 生成24位数据批次 (每个样本3字节u8)
     fn generate_batch(&mut self, count: usize) -> Vec<u8> {
         let mut data = Vec::with_capacity(count * 3); // 每个样本3字节
-        let phase_increment = 2.0 * std::f64::consts::PI * self.frequency / self.sample_rate as f64;
         
         for _ in 0..count {
-            // 生成18位有效数据 (0-262143)
-            let sample = (131071.0 * (1.0 + self.phase.sin())) as u32;
+            let t = self.sample_count as f64 / self.sample_rate as f64;
             
-            // 转换为3字节 (24位，小端序)
-            data.push((sample & 0xFF) as u8);           // 低字节
-            data.push(((sample >> 8) & 0xFF) as u8);    // 中字节  
-            data.push(((sample >> 16) & 0xFF) as u8);   // 高字节
+            // 基础信号：正弦波
+            let signal = self.amplitude * (2.0 * std::f64::consts::PI * self.frequency * t).sin();
             
-            self.phase += phase_increment;
-            if self.phase >= 2.0 * std::f64::consts::PI {
-                self.phase -= 2.0 * std::f64::consts::PI;
-            }
+            // 添加噪声
+            let noise = (rand::random::<f64>() - 0.5) * self.noise_level;
+            
+            // 添加谐波
+            let harmonic = 0.1 * self.amplitude * (4.0 * std::f64::consts::PI * self.frequency * t).sin();
+            
+            // 合成信号并偏移到正数范围
+            let total = signal + noise + harmonic + 131071.0; // 偏移到18位中心
+            
+            // 限制到18位ADC范围 (0-262143)
+            let sample = total.clamp(0.0, 262143.0) as u32;
+            
+            // 使用to_le_bytes()更安全地转换
+            let bytes = sample.to_le_bytes();
+            data.push(bytes[0]);  // 低字节
+            data.push(bytes[1]);  // 中字节  
+            data.push(bytes[2]);  // 高字节 (忽略bytes[3])
+            
+            self.sample_count += 1;
         }
         
         data
     }
 }
 
-// 模拟ADC采集线程
+// 模拟ADC采集线程 - 重写以匹配新的DataPacket结构
 fn mock_adc_acquisition_thread(
     channel_id: usize,
     dev_name: String,
@@ -462,16 +452,16 @@ fn mock_adc_acquisition_thread(
     while !SHOULD_STOP.load(Ordering::Relaxed) {
         let start_time = Instant::now();
         
-        // 生成模拟数据
+        // 生成模拟24位数据 (u8数组)
         let data = generator.generate_batch(batch_size);
-        let samples_count = data.len();
+        let samples_count = data.len() / 3; // 每3字节一个样本
         
-        if samples_count > 0 {
+        if !data.is_empty() {
             let packet = DataPacket {
                 channel_id,
-                data,
-                timestamp: start_time.elapsed().as_secs_f64(),
                 sequence,
+                timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
+                data,
             };
             
             // 更新统计
