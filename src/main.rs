@@ -126,10 +126,11 @@ impl IioDevice {
             // 测试模式：生成18位有效的24位数据
             let mut data = Vec::with_capacity(count * 3);
             for _ in 0..count {
-                let sample = (rand::random::<f64>() * 262143.0) as u32;
-                data.push((sample & 0xFF) as u8);
-                data.push(((sample >> 8) & 0xFF) as u8);
-                data.push(((sample >> 16) & 0xFF) as u8);
+                let sample: u32 = (rand::random::<f64>() * 262143.0) as u32;
+                let bytes = sample.to_le_bytes();
+                data.push(bytes[0]);
+                data.push(bytes[1]);
+                data.push(bytes[2]);
             }
             return Ok(data);
         }
@@ -149,10 +150,11 @@ impl IioDevice {
             for _ in 0..count {
                 self.trigger_conversion()?;
                 std::thread::sleep(Duration::from_micros(1));
-                let sample = self.read_raw_value()? as u32;
-                data.push((sample & 0xFF) as u8);
-                data.push(((sample >> 8) & 0xFF) as u8);
-                data.push(((sample >> 16) & 0xFF) as u8);
+                let sample: u32 = self.read_raw_value()? as u32;
+                let bytes = sample.to_le_bytes();
+                data.push(bytes[0]);
+                data.push(bytes[1]);
+                data.push(bytes[2]);
             }
             Ok(data)
         }
@@ -413,9 +415,9 @@ impl MockAdcGenerator {
             let total = signal + noise + harmonic + 131071.0; // 偏移到18位中心
             
             // 限制到18位ADC范围 (0-262143)
-            let sample = total.clamp(0.0, 262143.0) as u32;
+            let sample: u32 = total.clamp(0.0, 262143.0) as u32;
             
-            // 使用to_le_bytes()更安全地转换
+            // 使用to_le_bytes()安全地转换
             let bytes = sample.to_le_bytes();
             data.push(bytes[0]);  // 低字节
             data.push(bytes[1]);  // 中字节  
