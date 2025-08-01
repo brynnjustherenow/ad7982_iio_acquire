@@ -24,7 +24,7 @@ const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
 // 全局停止标志
 static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 
-// 数据包结构
+// 修正DataPacket结构
 #[derive(Debug, Clone)]
 struct DataPacket {
     channel_id: usize,
@@ -317,7 +317,7 @@ fn sysfs_acquisition_thread(
     device.setup_buffer(BUFFER_SIZE)?;
     
     let mut sequence = 0u64;
-    let batch_size = BUFFER_SIZE.min(10000).unwrap();
+    let batch_size = BUFFER_SIZE.min(10000);
     let batch_interval = Duration::from_nanos(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
@@ -436,7 +436,7 @@ fn mock_adc_acquisition_thread(
     let mut sequence = 0u64;
     
     // 模拟硬件缓冲区大小
-    let batch_size = BUFFER_SIZE.min(10000).unwrap(); // 每次生成10K样本
+    let batch_size = BUFFER_SIZE.min(10000); // 每次生成10K样本
     let batch_interval = Duration::from_nanos(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
@@ -454,9 +454,8 @@ fn mock_adc_acquisition_thread(
             let packet = DataPacket {
                 channel_id,
                 data,
-                timestamp: start_time,
+                timestamp: start_time.elapsed().as_secs_f64(),
                 sequence,
-                samples_count,
             };
             
             // 更新统计
@@ -1262,7 +1261,6 @@ fn main() -> Result<()> {
     
     // 创建通道
     let (data_sender, data_receiver) = mpsc::channel();
-    let (gps_sender, gps_receiver) = mpsc::channel();
     
     let stats = Arc::new(PerformanceStats::new());
     
