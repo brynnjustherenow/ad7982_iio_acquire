@@ -178,7 +178,7 @@ pub fn mock_adc_acquisition_thread(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
     
-    let mut next_batch_time = std::time::Instant::now();
+    let mut next_batch_time = std::time::Instant::now()+batch_interval;
     let mut rng = rand::thread_rng();
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {

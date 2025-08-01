@@ -1,8 +1,9 @@
 
 use anyhow::Result;
+use chrono::Local;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use std::thread;
+use std::{thread, time};
 use std::time::{Duration, Instant};
 use std::fs::{OpenOptions, File};
 use std::io::{Write, Seek, SeekFrom, Read};
@@ -1432,7 +1433,7 @@ impl PerformanceStats {
     }
     
     pub fn report(&self) {
-        println!("性能统计:");
+        println!("{}-性能统计: ",Local::now().format("%Y-%m-%d %H:%M:%S"));
         println!("  采集样本: {}", self.samples_collected.load(Ordering::Relaxed));
         println!("  写入字节: {}", self.bytes_written.load(Ordering::Relaxed));
         println!("  缓冲区溢出: {}", self.buffer_overruns.load(Ordering::Relaxed));
