@@ -121,40 +121,38 @@ impl IioDevice {
     }
     
     // 批量读取缓冲区数据
-    fn read_buffer_data(&self, count: usize) -> Result<Vec<u16>> {
+    fn read_buffer_data(&self, count: usize) -> Result<Vec<u8>> {
         if self.device_path.starts_with("test_") {
-            // 测试模式：生成模拟数据
-            let mut data = Vec::with_capacity(count);
+            // 测试模式：生成18位有效的24位数据
+            let mut data = Vec::with_capacity(count * 3);
             for _ in 0..count {
-                data.push((rand::random::<f64>() * 65535.0) as u16);
+                let sample = (rand::random::<f64>() * 262143.0) as u32;
+                data.push((sample & 0xFF) as u8);
+                data.push(((sample >> 8) & 0xFF) as u8);
+                data.push(((sample >> 16) & 0xFF) as u8);
             }
             return Ok(data);
         }
         
-        let buffer_path = format!("{}/buffer", self.device_path);
         let dev_path = format!("/dev/iio:device{}", 
             self.device_path.chars().last().unwrap_or('0'));
         
         if Path::new(&dev_path).exists() {
-            // 从字符设备读取
+            // 从字符设备直接读取24位数据
             let mut file = File::open(&dev_path)?;
-            let mut buffer = vec![0u8; count * 2]; // 2字节/样本
+            let mut buffer = vec![0u8; count * 3]; // 3字节/样本
             file.read_exact(&mut buffer)?;
-            
-            // 转换为u16数组
-            let mut data = Vec::with_capacity(count);
-            for chunk in buffer.chunks_exact(2) {
-                let value = u16::from_le_bytes([chunk[0], chunk[1]]);
-                data.push(value);
-            }
-            Ok(data)
+            Ok(buffer)
         } else {
             // 回退到单点读取
-            let mut data = Vec::with_capacity(count);
+            let mut data = Vec::with_capacity(count * 3);
             for _ in 0..count {
                 self.trigger_conversion()?;
-                std::thread::sleep(Duration::from_micros(1)); // 1us采样间隔
-                data.push(self.read_raw_value()?);
+                std::thread::sleep(Duration::from_micros(1));
+                let sample = self.read_raw_value()? as u32;
+                data.push((sample & 0xFF) as u8);
+                data.push(((sample >> 8) & 0xFF) as u8);
+                data.push(((sample >> 16) & 0xFF) as u8);
             }
             Ok(data)
         }
@@ -334,7 +332,7 @@ fn sysfs_acquisition_thread(
                     channel_id,
                     sequence,
                     timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
-                    data,
+                    data:data.clone(),
                 };
                 
                 if data_sender.send(packet).is_err() {
@@ -417,8 +415,26 @@ impl MockAdcGenerator {
     }
     
     // 批量生成样本
-    fn generate_batch(&mut self, count: usize) -> Vec<u16> {
-        (0..count).map(|_| self.next_sample()).collect()
+    fn generate_batch(&mut self, count: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(count * 3); // 每个样本3字节
+        let phase_increment = 2.0 * std::f64::consts::PI * self.frequency / self.sample_rate as f64;
+        
+        for _ in 0..count {
+            // 生成18位有效数据 (0-262143)
+            let sample = (131071.0 * (1.0 + self.phase.sin())) as u32;
+            
+            // 转换为3字节 (24位，小端序)
+            data.push((sample & 0xFF) as u8);           // 低字节
+            data.push(((sample >> 8) & 0xFF) as u8);    // 中字节  
+            data.push(((sample >> 16) & 0xFF) as u8);   // 高字节
+            
+            self.phase += phase_increment;
+            if self.phase >= 2.0 * std::f64::consts::PI {
+                self.phase -= 2.0 * std::f64::consts::PI;
+            }
+        }
+        
+        data
     }
 }
 
