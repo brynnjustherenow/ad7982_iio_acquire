@@ -27,3 +27,84 @@ device_settings.json
 temp_*.bin
 test_*.dat
 
+# Rust/Cargo 标准忽略规则
+
+# 编译输出
+/target/
+**/*.rs.bk
+*.pdb
+
+# Cargo
+Cargo.lock
+# 注意：对于库项目，通常应该包含Cargo.lock
+# 对于二进制项目，通常应该忽略Cargo.lock
+
+# IDE 和编辑器
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 操作系统生成的文件
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# 日志文件
+*.log
+*.log.*
+
+# 环境变量文件
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# 临时文件
+*.tmp
+*.temp
+*.bak
+*.backup
+
+# 系统文件
+*.pid
+*.seed
+*.pid.lock
+
+# 覆盖率报告
+*.profraw
+coverage/
+*.gcov
+
+# 文档生成
+/doc/
+/docs/
+
+# 测试输出
+test-results/
+coverage-reports/
+
+# 构建产物
+dist/
+build/
+out/
+
+# 依赖目录
+node_modules/
+vendor/
+
+# 配置文件（可能包含敏感信息）
+config.local.toml
+settings.local.json
+secrets.toml
+
+# 备份文件
+*.orig
+*.rej
+

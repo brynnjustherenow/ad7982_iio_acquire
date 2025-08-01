@@ -12,25 +12,30 @@ use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use std::path::Path;
 use sysfs_gpio::{Direction, Pin};
+use rand::Rng; // 添加rand导入
+
+// 声明测试模块
+pub mod test_utils;
+pub mod test_runner;
 
 // 添加缺失的常量定义
-const TEST_MODE: bool = false;
-const SAMPLES_PER_SECOND: u32 = 1_000_000;
-const BUFFER_SIZE: usize = 100_000;
-const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
-const PWM_CHIPS: [u32; 3] = [0, 0, 0];
-const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
+pub const TEST_MODE: bool = false;
+pub const SAMPLES_PER_SECOND: u32 = 1_000_000;
+pub const BUFFER_SIZE: usize = 100_000;
+pub const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
+pub const PWM_CHIPS: [u32; 3] = [0, 0, 0];
+pub const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
 
 // 全局停止标志
-static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
+pub static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
 
 // 修正DataPacket结构 - 使用u8存储24位数据
 #[derive(Debug, Clone)]
-struct DataPacket {
-    channel_id: usize,
-    sequence: u64,
-    timestamp: f64,
-    data: Vec<u8>, // 使用u8，每3个字节表示一个24位样本
+pub struct DataPacket {
+    pub channel_id: usize,
+    pub sequence: u64,
+    pub timestamp: f64,
+    pub data: Vec<u8>, // 使用u8，每3个字节表示一个24位样本
 }
 
 // IIO设备路径配置
@@ -81,15 +86,16 @@ impl IioDevice {
     }
     
     // 读取单个ADC值
-    fn read_raw_value(&self) -> Result<u16> {
+    fn read_raw_value(&self) -> Result<u32> {  // 改为u32以支持18位
         if self.device_path.starts_with("test_") {
-            // 测试模式：返回模拟数据
-            return Ok((rand::random::<f64>() * 65535.0) as u16);
+            // 测试模式：返回模拟18位数据
+            let mut rng = rand::thread_rng();
+            return Ok((rng.gen::<f64>() * 262143.0) as u32);  // 18位最大值262143
         }
         
         let raw_path = format!("{}/in_voltage0_raw", self.device_path);
         let data = std::fs::read_to_string(&raw_path)?;
-        let value: u16 = data.trim().parse().unwrap_or(0);
+        let value: u32 = data.trim().parse().unwrap_or(0);
         Ok(value)
     }
     
@@ -125,8 +131,9 @@ impl IioDevice {
         if self.device_path.starts_with("test_") {
             // 测试模式：生成18位有效的24位数据
             let mut data = Vec::with_capacity(count * 3);
+            let mut rng = rand::thread_rng();
             for _ in 0..count {
-                let sample: u32 = (rand::random::<f64>() * 262143.0) as u32;
+                let sample: u32 = (rng.gen::<f64>() * 262143.0) as u32;
                 let bytes = sample.to_le_bytes();
                 data.push(bytes[0]);
                 data.push(bytes[1]);
@@ -365,136 +372,6 @@ fn sysfs_acquisition_thread(
     Ok(())
 }
 
-// 模拟ADC数据生成器 - 重写以匹配24位u8逻辑
-struct MockAdcGenerator {
-    channel_id: usize,
-    frequency: f64,        // 信号频率
-    amplitude: f64,        // 信号幅度
-    noise_level: f64,      // 噪声水平
-    sample_count: u64,     // 样本计数器
-    sample_rate: u32,      // 采样率
-}
-
-impl MockAdcGenerator {
-    fn new(channel_id: usize, sample_rate: u32) -> Self {
-        // 每个通道不同的测试信号
-        let (frequency, amplitude) = match channel_id {
-            0 => (1000.0, 100000.0),   // 1kHz正弦波
-            1 => (5000.0, 80000.0),    // 5kHz正弦波  
-            2 => (10000.0, 60000.0),   // 10kHz正弦波
-            _ => (1000.0, 100000.0),
-        };
-        
-        Self {
-            channel_id,
-            frequency,
-            amplitude,
-            noise_level: 5000.0,
-            sample_count: 0,
-            sample_rate,
-        }
-    }
-    
-    // 生成24位数据批次 (每个样本3字节u8)
-    fn generate_batch(&mut self, count: usize) -> Vec<u8> {
-        let mut data = Vec::with_capacity(count * 3); // 每个样本3字节
-        
-        for _ in 0..count {
-            let t = self.sample_count as f64 / self.sample_rate as f64;
-            
-            // 基础信号：正弦波
-            let signal = self.amplitude * (2.0 * std::f64::consts::PI * self.frequency * t).sin();
-            
-            // 添加噪声
-            let noise = (rand::random::<f64>() - 0.5) * self.noise_level;
-            
-            // 添加谐波
-            let harmonic = 0.1 * self.amplitude * (4.0 * std::f64::consts::PI * self.frequency * t).sin();
-            
-            // 合成信号并偏移到正数范围
-            let total = signal + noise + harmonic + 131071.0; // 偏移到18位中心
-            
-            // 限制到18位ADC范围 (0-262143)
-            let sample: u32 = total.clamp(0.0, 262143.0) as u32;
-            
-            // 使用to_le_bytes()安全地转换
-            let bytes = sample.to_le_bytes();
-            data.push(bytes[0]);  // 低字节
-            data.push(bytes[1]);  // 中字节  
-            data.push(bytes[2]);  // 高字节 (忽略bytes[3])
-            
-            self.sample_count += 1;
-        }
-        
-        data
-    }
-}
-
-// 模拟ADC采集线程 - 重写以匹配新的DataPacket结构
-fn mock_adc_acquisition_thread(
-    channel_id: usize,
-    dev_name: String,
-    data_sender: mpsc::Sender<DataPacket>,
-    stats: Arc<PerformanceStats>,
-) -> Result<()> {
-    println!("启动模拟ADC通道 {} 采集线程 ({}MSPS)...", 
-             channel_id, SAMPLES_PER_SECOND as f64 / 1_000_000.0);
-    
-    let mut generator = MockAdcGenerator::new(channel_id, SAMPLES_PER_SECOND);
-    let mut sequence = 0u64;
-    
-    // 模拟硬件缓冲区大小
-    let batch_size = BUFFER_SIZE.min(10000); // 每次生成10K样本
-    let batch_interval = Duration::from_nanos(
-        (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
-    );
-    
-    let mut last_batch_time = Instant::now();
-    
-    while !SHOULD_STOP.load(Ordering::Relaxed) {
-        let start_time = Instant::now();
-        
-        // 生成模拟24位数据 (u8数组)
-        let data = generator.generate_batch(batch_size);
-        let samples_count = data.len() / 3; // 每3字节一个样本
-        
-        if !data.is_empty() {
-            let packet = DataPacket {
-                channel_id,
-                sequence,
-                timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
-                data,
-            };
-            
-            // 更新统计
-            stats.samples_collected.fetch_add(samples_count as u64, Ordering::Relaxed);
-            
-            // 发送数据包
-            if data_sender.send(packet).is_err() {
-                break; // 接收端关闭
-            }
-            
-            sequence += 1;
-        }
-        
-        // 精确定时，模拟真实采样率
-        let elapsed = last_batch_time.elapsed();
-        if elapsed < batch_interval {
-            std::thread::sleep(batch_interval - elapsed);
-        }
-        last_batch_time = Instant::now();
-        
-        // 偶尔模拟一些"硬件问题"
-        if sequence % 10000 == 0 && rand::random::<f64>() < 0.001 {
-            stats.buffer_overruns.fetch_add(1, Ordering::Relaxed);
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-    
-    println!("模拟ADC通道 {} 采集线程退出", channel_id);
-    Ok(())
-}
-
 // 动态mmap配置
 const INITIAL_MMAP_SIZE: usize = 64 * 1024 * 1024;  // 64MB初始大小
 const MMAP_GROWTH_SIZE: usize = 64 * 1024 * 1024;   // 64MB增长步长
@@ -667,22 +544,8 @@ fn high_performance_storage_thread(
     while let Ok(packet) = data_receiver.recv() {
         let channel_id = packet.channel_id;
         
-        // 准备数据
-        let mut data_bytes = Vec::with_capacity(packet.data.len() * 3);
-        for &sample in &packet.data {
-            if std::mem::size_of_val(&sample) == 2 {
-                // 16位数据：直接写入2字节
-                data_bytes.extend_from_slice(&(sample as u16).to_le_bytes());
-            } else {
-                // 24位传输：写入3字节
-                let sample_24bit = sample as u32;
-                data_bytes.extend_from_slice(&[
-                    ((sample_24bit >> 16) & 0xFF) as u8,
-                    ((sample_24bit >> 8) & 0xFF) as u8,
-                    (sample_24bit & 0xFF) as u8,
-                ]);
-            }
-        }
+        // 准备数据 - 直接使用u8数据，无需转换
+        let data_bytes = packet.data; // 已经是Vec<u8>格式
         
         let bytes_written = if let Some(writer) = writers.get_mut(&channel_id) {
             // 动态mmap写入
@@ -690,7 +553,6 @@ fn high_performance_storage_thread(
                 Ok(bytes) => bytes,
                 Err(e) => {
                     eprintln!("通道 {} mmap写入失败: {}", channel_id, e);
-                    // 移除失败的writer，后续使用缓冲模式
                     writers.remove(&channel_id);
                     fallback_buffers.insert(channel_id, data_bytes);
                     0
@@ -701,9 +563,7 @@ fn high_performance_storage_thread(
             if let Some(buffer) = fallback_buffers.get_mut(&channel_id) {
                 buffer.extend_from_slice(&data_bytes);
                 
-                // 批量写入
                 if buffer.len() >= 300_000 {
-                    // 这里需要文件句柄，简化处理
                     let filename = format!("ch{}_1msps_data.bin", channel_id);
                     let mut file = OpenOptions::new().append(true).open(&filename)?;
                     file.write_all(buffer)?;
@@ -846,22 +706,22 @@ fn optimized_storage_thread_24bit(
 // GPS数据结构 - 修正类型定义
 #[derive(Debug, Clone)]
 #[repr(C, packed)]
-struct GpsData {
-    timestamp: f64,           // 8字节
-    gps_time: f64,           // 8字节 (使用f64，NaN表示None)
-    latitude: f64,           // 8字节
-    longitude: f64,          // 8字节
-    altitude: f64,           // 8字节
-    speed: f64,              // 8字节
-    heading: f64,            // 8字节
-    satellites: u8,          // 1字节
-    hdop: f32,              // 4字节
-    fix_quality: u8,        // 1字节
-    valid: u8,              // 1字节 (u8代替bool)
+pub struct GpsData {
+    pub timestamp: f64,           // 8字节
+    pub gps_time: f64,           // 8字节 (使用f64，NaN表示None)
+    pub latitude: f64,           // 8字节
+    pub longitude: f64,          // 8字节
+    pub altitude: f64,           // 8字节
+    pub speed: f64,              // 8字节
+    pub heading: f64,            // 8字节
+    pub satellites: u8,          // 1字节
+    pub hdop: f32,              // 4字节
+    pub fix_quality: u8,        // 1字节
+    pub valid: u8,              // 1字节 (u8代替bool)
 }
 
 impl GpsData {
-    fn to_bytes(&self) -> [u8; 63] {
+    pub fn to_bytes(&self) -> [u8; 63] {
         let mut bytes = [0u8; 63];
         let mut offset = 0;
         
@@ -897,7 +757,7 @@ impl GpsData {
         bytes
     }
     
-    fn from_bytes(bytes: &[u8; 63]) -> Self {
+    pub fn from_bytes(bytes: &[u8; 63]) -> Self {
         let mut offset = 0;
         
         let timestamp = f64::from_le_bytes([
@@ -1005,129 +865,6 @@ impl GpsPacket {
         
         Self { data, sequence }
     }
-}
-
-// 模拟GPS数据生成器
-struct MockGpsGenerator {
-    start_lat: f64,
-    start_lon: f64,
-    current_lat: f64,
-    current_lon: f64,
-    current_alt: f64,
-    current_speed: f64,
-    current_heading: f64,
-    time_offset: f64,
-    sequence: u64,
-}
-
-impl MockGpsGenerator {
-    fn new() -> Self {
-        // 模拟起始位置（北京天安门）
-        let start_lat = 39.9042;
-        let start_lon = 116.4074;
-        
-        Self {
-            start_lat,
-            start_lon,
-            current_lat: start_lat,
-            current_lon: start_lon,
-            current_alt: 50.0,
-            current_speed: 60.0, // km/h
-            current_heading: 90.0, // 向东
-            time_offset: 0.0,
-            sequence: 0,
-        }
-    }
-    
-    // 生成下一个GPS数据点
-    fn next_gps_data(&mut self) -> GpsData {
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs_f64();
-        
-        // 模拟移动（简单的直线运动）
-        let dt = 1.0; // 1秒间隔
-        let distance_km = self.current_speed * dt / 3600.0; // 转换为km
-        
-        // 简单的坐标更新（忽略地球曲率）
-        let lat_change = distance_km * self.current_heading.to_radians().cos() / 111.0;
-        let lon_change = distance_km * self.current_heading.to_radians().sin() / 
-                        (111.0 * self.current_lat.to_radians().cos());
-        
-        self.current_lat += lat_change;
-        self.current_lon += lon_change;
-        
-        // 添加一些随机变化
-        self.current_speed += (rand::random::<f64>() - 0.5) * 10.0;
-        self.current_speed = self.current_speed.max(0.0).min(120.0);
-        
-        self.current_heading += (rand::random::<f64>() - 0.5) * 20.0;
-        self.current_heading = self.current_heading % 360.0;
-        
-        self.current_alt += (rand::random::<f64>() - 0.5) * 5.0;
-        self.current_alt = self.current_alt.max(0.0).min(1000.0);
-        
-        // 模拟GPS精度变化
-        let satellites = 8 + (rand::random::<f64>() * 4.0) as u8;
-        let hdop = 0.8 + rand::random::<f32>() * 2.0;
-        let fix_quality = if satellites >= 6 { 2 } else { 1 };
-        
-        self.sequence += 1;
-        
-        GpsData {
-            timestamp,
-            gps_time: timestamp, // 直接使用f64
-            latitude: self.current_lat + (rand::random::<f64>() - 0.5) * 0.0001,
-            longitude: self.current_lon + (rand::random::<f64>() - 0.5) * 0.0001,
-            altitude: self.current_alt,
-            speed: self.current_speed,
-            heading: self.current_heading,
-            satellites,
-            hdop,
-            fix_quality,
-            valid: 1, // 使用u8: 1表示true
-        }
-    }
-}
-
-// 简化的GPS线程（采集+存储）
-fn gps_thread(stats: Arc<PerformanceStats>) -> Result<()> {
-    let test_mode = is_test_mode();
-    
-    if test_mode {
-        println!("启动GPS采集+存储线程 (测试模式)...");
-        
-        let mut generator = MockGpsGenerator::new();
-        let gps_interval = Duration::from_millis(1000); // 1Hz
-        
-        // 创建GPS文件
-        let mut gps_file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open("gps_data.bin")?;
-        
-        while !SHOULD_STOP.load(Ordering::Relaxed) {
-            let gps_data = generator.next_gps_data();
-            
-            // 直接写入文件
-            let bytes = gps_data.to_bytes();
-            gps_file.write_all(&bytes)?;
-            
-            stats.gps_packets.fetch_add(1, Ordering::Relaxed);
-            
-            std::thread::sleep(gps_interval);
-        }
-        
-        gps_file.flush()?;
-        println!("GPS线程退出");
-    } else {
-        println!("启动GPS采集+存储线程 (硬件模式)...");
-        real_gps_acquisition(stats)?;
-    }
-    
-    Ok(())
 }
 
 // 真实GPS实现
@@ -1256,6 +993,12 @@ fn performance_monitor_thread(stats: Arc<PerformanceStats>) {
 }
 
 fn main() -> Result<()> {
+    // 设置信号处理
+    ctrlc::set_handler(|| {
+        println!("\n🛑 收到停止信号，正在安全退出...");
+        SHOULD_STOP.store(true, Ordering::Relaxed);
+    })?;
+    
     let test_mode = is_test_mode();
     
     if test_mode {
@@ -1275,8 +1018,14 @@ fn main() -> Result<()> {
     // 启动GPS线程（采集+存储）
     let stats_clone = stats.clone();
     let _gps_handle = thread::spawn(move || {
-        if let Err(e) = gps_thread(stats_clone) {
-            eprintln!("GPS线程错误: {}", e);
+        if test_mode {
+            if let Err(e) = test_utils::mock_gps_thread(stats_clone) {
+                eprintln!("GPS线程错误: {}", e);
+            }
+        } else {
+            if let Err(e) = real_gps_acquisition(stats_clone) {
+                eprintln!("GPS线程错误: {}", e);
+            }
         }
     });
     
@@ -1296,7 +1045,7 @@ fn main() -> Result<()> {
         
         thread::spawn(move || {
             if test_mode {
-                if let Err(e) = mock_adc_acquisition_thread(i, dev_name, sender, stats_clone) {
+                if let Err(e) = test_utils::mock_adc_acquisition_thread(i, dev_name, sender, stats_clone) {
                     eprintln!("模拟ADC通道 {} 采集线程错误: {}", i, e);
                 }
             } else {
@@ -1337,20 +1086,20 @@ fn is_test_mode() -> bool {
 }
 
 #[derive(Default)]
-struct PerformanceStats {
-    samples_collected: AtomicU64,
-    bytes_written: AtomicU64,
-    buffer_overruns: AtomicU64,
-    acquisition_errors: AtomicU64,
-    gps_packets: AtomicU64,
+pub struct PerformanceStats {
+    pub samples_collected: AtomicU64,
+    pub bytes_written: AtomicU64,
+    pub buffer_overruns: AtomicU64,
+    pub acquisition_errors: AtomicU64,
+    pub gps_packets: AtomicU64,
 }
 
 impl PerformanceStats {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::default()
     }
     
-    fn report(&self) {
+    pub fn report(&self) {
         println!("性能统计:");
         println!("  采集样本: {}", self.samples_collected.load(Ordering::Relaxed));
         println!("  写入字节: {}", self.bytes_written.load(Ordering::Relaxed));
