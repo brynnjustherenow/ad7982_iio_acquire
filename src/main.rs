@@ -816,12 +816,12 @@ fn optimized_storage_thread_24bit(
     Ok(())
 }
 
-// GPS数据结构 - 添加序列化方法
+// GPS数据结构 - 修正类型定义
 #[derive(Debug, Clone)]
-#[repr(C, packed)] // 确保内存布局紧凑
+#[repr(C, packed)]
 struct GpsData {
     timestamp: f64,           // 8字节
-    gps_time: f64,           // 8字节 (Option改为f64，NaN表示None)
+    gps_time: f64,           // 8字节 (使用f64，NaN表示None)
     latitude: f64,           // 8字节
     longitude: f64,          // 8字节
     altitude: f64,           // 8字节
@@ -830,64 +830,46 @@ struct GpsData {
     satellites: u8,          // 1字节
     hdop: f32,              // 4字节
     fix_quality: u8,        // 1字节
-    valid: u8,              // 1字节 (bool改为u8)
-    // 总计: 63字节
+    valid: u8,              // 1字节 (u8代替bool)
 }
 
 impl GpsData {
-    // 序列化为字节数组
     fn to_bytes(&self) -> [u8; 63] {
         let mut bytes = [0u8; 63];
         let mut offset = 0;
         
-        // timestamp
         bytes[offset..offset+8].copy_from_slice(&self.timestamp.to_le_bytes());
         offset += 8;
         
-        // gps_time (NaN表示None)
-        let gps_time = self.gps_time.unwrap_or(f64::NAN);
+        let gps_time = if self.gps_time.is_nan() { f64::NAN } else { self.gps_time };
         bytes[offset..offset+8].copy_from_slice(&gps_time.to_le_bytes());
         offset += 8;
         
-        // latitude
         bytes[offset..offset+8].copy_from_slice(&self.latitude.to_le_bytes());
         offset += 8;
-        
-        // longitude
         bytes[offset..offset+8].copy_from_slice(&self.longitude.to_le_bytes());
         offset += 8;
-        
-        // altitude
         bytes[offset..offset+8].copy_from_slice(&self.altitude.to_le_bytes());
         offset += 8;
-        
-        // speed
         bytes[offset..offset+8].copy_from_slice(&self.speed.to_le_bytes());
         offset += 8;
-        
-        // heading
         bytes[offset..offset+8].copy_from_slice(&self.heading.to_le_bytes());
         offset += 8;
         
-        // satellites
         bytes[offset] = self.satellites;
         offset += 1;
         
-        // hdop
         bytes[offset..offset+4].copy_from_slice(&self.hdop.to_le_bytes());
         offset += 4;
         
-        // fix_quality
         bytes[offset] = self.fix_quality;
         offset += 1;
         
-        // valid
-        bytes[offset] = if self.valid { 1 } else { 0 };
+        bytes[offset] = self.valid;
         
         bytes
     }
     
-    // 从字节数组反序列化
     fn from_bytes(bytes: &[u8; 63]) -> Self {
         let mut offset = 0;
         
@@ -897,11 +879,10 @@ impl GpsData {
         ]);
         offset += 8;
         
-        let gps_time_raw = f64::from_le_bytes([
+        let gps_time = f64::from_le_bytes([
             bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
             bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
         ]);
-        let gps_time = if gps_time_raw.is_nan() { None } else { Some(gps_time_raw) };
         offset += 8;
         
         let latitude = f64::from_le_bytes([
@@ -945,7 +926,7 @@ impl GpsData {
         let fix_quality = bytes[offset];
         offset += 1;
         
-        let valid = bytes[offset] == 1;
+        let valid = bytes[offset];
         
         Self {
             timestamp,
@@ -1069,8 +1050,8 @@ impl MockGpsGenerator {
         
         GpsData {
             timestamp,
-            gps_time: Some(timestamp),
-            latitude: self.current_lat + (rand::random::<f64>() - 0.5) * 0.0001, // 添加GPS噪声
+            gps_time: timestamp, // 直接使用f64
+            latitude: self.current_lat + (rand::random::<f64>() - 0.5) * 0.0001,
             longitude: self.current_lon + (rand::random::<f64>() - 0.5) * 0.0001,
             altitude: self.current_alt,
             speed: self.current_speed,
@@ -1078,7 +1059,7 @@ impl MockGpsGenerator {
             satellites,
             hdop,
             fix_quality,
-            valid: true,
+            valid: 1, // 使用u8: 1表示true
         }
     }
 }
@@ -1176,7 +1157,7 @@ fn parse_nmea_sentence(sentence: &str, sequence: u64) -> Option<GpsData> {
             
             Some(GpsData {
                 timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
-                gps_time: Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()),
+                gps_time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
                 latitude: lat,
                 longitude: lon,
                 altitude: alt,
@@ -1185,7 +1166,7 @@ fn parse_nmea_sentence(sentence: &str, sequence: u64) -> Option<GpsData> {
                 satellites,
                 hdop,
                 fix_quality,
-                valid: fix_quality > 0,
+                valid: if fix_quality > 0 { 1 } else { 0 }, // 转换为u8
             })
         } else {
             None
@@ -1324,3 +1305,31 @@ fn main() -> Result<()> {
     println!("系统已安全退出");
     Ok(())
 } 
+// 添加缺失的函数和结构体
+fn is_test_mode() -> bool {
+    std::env::var("ADC_TEST_MODE").unwrap_or_default() == "1"
+}
+
+#[derive(Default)]
+struct PerformanceStats {
+    samples_collected: AtomicU64,
+    bytes_written: AtomicU64,
+    buffer_overruns: AtomicU64,
+    acquisition_errors: AtomicU64,
+    gps_packets: AtomicU64,
+}
+
+impl PerformanceStats {
+    fn new() -> Self {
+        Self::default()
+    }
+    
+    fn report(&self) {
+        println!("性能统计:");
+        println!("  采集样本: {}", self.samples_collected.load(Ordering::Relaxed));
+        println!("  写入字节: {}", self.bytes_written.load(Ordering::Relaxed));
+        println!("  缓冲区溢出: {}", self.buffer_overruns.load(Ordering::Relaxed));
+        println!("  采集错误: {}", self.acquisition_errors.load(Ordering::Relaxed));
+        println!("  GPS包数: {}", self.gps_packets.load(Ordering::Relaxed));
+    }
+}
