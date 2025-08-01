@@ -1,3 +1,4 @@
+
 use libiio::{Context, Buffer};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -7,9 +8,24 @@ use std::time::{Duration, Instant};
 use std::fs::OpenOptions;
 use std::io::{Write, Seek, SeekFrom};
 use memmap2::MmapMut;
+use std::env;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+
+// 全局配置
+const TEST_MODE: bool = false; // 或者通过环境变量控制
+const CHANNELS: [&str; 3] = if TEST_MODE {
+    ["test_device0", "test_device1", "test_device2"]
+} else {
+    ["iio:device0", "iio:device1", "iio:device2"]
+};
+
+// 检查是否为测试模式
+fn is_test_mode() -> bool {
+    env::var("ADC_TEST_MODE").unwrap_or_default() == "1" || TEST_MODE
+}
 
 const SAMPLES_PER_SECOND: u32 = 1_000_000; // 每秒100万个点
-const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
 const BUFFER_SIZE: usize = 100_000; // 100K samples buffer (100ms数据)
 const PWM_CHIPS: [u32; 3] = [0, 0, 0]; // PWM芯片编号
 const PWM_CHANNELS: [u32; 3] = [0, 1, 2]; // PWM通道编号
@@ -30,6 +46,7 @@ struct PerformanceStats {
     bytes_written: AtomicU64,
     buffer_overruns: AtomicU64,
     acquisition_errors: AtomicU64,
+    gps_packets: AtomicU64,
 }
 
 impl PerformanceStats {
@@ -39,6 +56,7 @@ impl PerformanceStats {
             bytes_written: AtomicU64::new(0),
             buffer_overruns: AtomicU64::new(0),
             acquisition_errors: AtomicU64::new(0),
+            gps_packets: AtomicU64::new(0),
         }
     }
     
@@ -47,13 +65,15 @@ impl PerformanceStats {
         let bytes = self.bytes_written.load(Ordering::Relaxed);
         let overruns = self.buffer_overruns.load(Ordering::Relaxed);
         let errors = self.acquisition_errors.load(Ordering::Relaxed);
+        let gps_packets = self.gps_packets.load(Ordering::Relaxed);
         
         println!(
-            "性能统计 - 采集: {} M samples, 写入: {} MB, 溢出: {}, 错误: {}",
+            "性能统计 - 采集: {} M samples, 写入: {} MB, 溢出: {}, 错误: {}, GPS数据包: {}",
             samples / 1_000_000,
             bytes / 1024 / 1024,
             overruns,
-            errors
+            errors,
+            gps_packets
         );
     }
 }
@@ -247,6 +267,129 @@ fn pwm_driven_acquisition_thread(
     Ok(())
 }
 
+// 模拟ADC数据生成器
+struct MockAdcGenerator {
+    channel_id: usize,
+    frequency: f64,        // 信号频率
+    amplitude: f64,        // 信号幅度
+    noise_level: f64,      // 噪声水平
+    sample_count: u64,     // 样本计数器
+    sample_rate: u32,      // 采样率
+}
+
+impl MockAdcGenerator {
+    fn new(channel_id: usize, sample_rate: u32) -> Self {
+        // 每个通道不同的测试信号
+        let (frequency, amplitude) = match channel_id {
+            0 => (1000.0, 30000.0),    // 1kHz正弦波
+            1 => (5000.0, 25000.0),    // 5kHz正弦波  
+            2 => (10000.0, 20000.0),   // 10kHz正弦波
+            _ => (1000.0, 30000.0),
+        };
+        
+        Self {
+            channel_id,
+            frequency,
+            amplitude,
+            noise_level: 1000.0,
+            sample_count: 0,
+            sample_rate,
+        }
+    }
+    
+    // 生成下一个样本
+    fn next_sample(&mut self) -> u16 {
+        let t = self.sample_count as f64 / self.sample_rate as f64;
+        
+        // 基础信号：正弦波
+        let signal = self.amplitude * (2.0 * std::f64::consts::PI * self.frequency * t).sin();
+        
+        // 添加噪声
+        let noise = (rand::random::<f64>() - 0.5) * self.noise_level;
+        
+        // 添加一些复杂波形
+        let harmonic = 0.1 * self.amplitude * (4.0 * std::f64::consts::PI * self.frequency * t).sin();
+        
+        let total = signal + noise + harmonic + 32768.0; // 偏移到正数范围
+        
+        self.sample_count += 1;
+        
+        // 限制到18位ADC范围 (0-262143)
+        total.clamp(0.0, 262143.0) as u16
+    }
+    
+    // 批量生成样本
+    fn generate_batch(&mut self, count: usize) -> Vec<u16> {
+        (0..count).map(|_| self.next_sample()).collect()
+    }
+}
+
+// 模拟ADC采集线程
+fn mock_adc_acquisition_thread(
+    channel_id: usize,
+    dev_name: String,
+    data_sender: mpsc::Sender<DataPacket>,
+    stats: Arc<PerformanceStats>,
+) -> Result<()> {
+    println!("启动模拟ADC通道 {} 采集线程 ({}MSPS)...", 
+             channel_id, SAMPLES_PER_SECOND as f64 / 1_000_000.0);
+    
+    let mut generator = MockAdcGenerator::new(channel_id, SAMPLES_PER_SECOND);
+    let mut sequence = 0u64;
+    
+    // 模拟硬件缓冲区大小
+    let batch_size = BUFFER_SIZE.min(10000); // 每次生成10K样本
+    let batch_interval = Duration::from_nanos(
+        (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
+    );
+    
+    let mut last_batch_time = Instant::now();
+    
+    while !SHOULD_STOP.load(Ordering::Relaxed) {
+        let start_time = Instant::now();
+        
+        // 生成模拟数据
+        let data = generator.generate_batch(batch_size);
+        let samples_count = data.len();
+        
+        if samples_count > 0 {
+            let packet = DataPacket {
+                channel_id,
+                data,
+                timestamp: start_time,
+                sequence,
+                samples_count,
+            };
+            
+            // 更新统计
+            stats.samples_collected.fetch_add(samples_count as u64, Ordering::Relaxed);
+            
+            // 发送数据包
+            if data_sender.send(packet).is_err() {
+                break; // 接收端关闭
+            }
+            
+            sequence += 1;
+        }
+        
+        // 精确定时，模拟真实采样率
+        let elapsed = last_batch_time.elapsed();
+        if elapsed < batch_interval {
+            std::thread::sleep(batch_interval - elapsed);
+        }
+        last_batch_time = Instant::now();
+        
+        // 偶尔模拟一些"硬件问题"
+        if sequence % 10000 == 0 && rand::random::<f64>() < 0.001 {
+            stats.buffer_overruns.fetch_add(1, Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    
+    println!("模拟ADC通道 {} 采集线程退出", channel_id);
+    Ok(())
+}
+
 // 动态mmap配置
 const INITIAL_MMAP_SIZE: usize = 64 * 1024 * 1024;  // 64MB初始大小
 const MMAP_GROWTH_SIZE: usize = 64 * 1024 * 1024;   // 64MB增长步长
@@ -362,7 +505,7 @@ impl DynamicMmapWriter {
     }
     
     fn sync(&mut self) -> Result<()> {
-        match elf.mmap.as_mut() {
+        match self.mmap.as_mut() {
             Some(mut mmap) => mmap.flush()?,
             None => self.file.flush()?,
         }
@@ -595,6 +738,402 @@ fn optimized_storage_thread_24bit(
     Ok(())
 }
 
+// GPS数据结构 - 添加序列化方法
+#[derive(Debug, Clone)]
+#[repr(C, packed)] // 确保内存布局紧凑
+struct GpsData {
+    timestamp: f64,           // 8字节
+    gps_time: f64,           // 8字节 (Option改为f64，NaN表示None)
+    latitude: f64,           // 8字节
+    longitude: f64,          // 8字节
+    altitude: f64,           // 8字节
+    speed: f64,              // 8字节
+    heading: f64,            // 8字节
+    satellites: u8,          // 1字节
+    hdop: f32,              // 4字节
+    fix_quality: u8,        // 1字节
+    valid: u8,              // 1字节 (bool改为u8)
+    // 总计: 63字节
+}
+
+impl GpsData {
+    // 序列化为字节数组
+    fn to_bytes(&self) -> [u8; 63] {
+        let mut bytes = [0u8; 63];
+        let mut offset = 0;
+        
+        // timestamp
+        bytes[offset..offset+8].copy_from_slice(&self.timestamp.to_le_bytes());
+        offset += 8;
+        
+        // gps_time (NaN表示None)
+        let gps_time = self.gps_time.unwrap_or(f64::NAN);
+        bytes[offset..offset+8].copy_from_slice(&gps_time.to_le_bytes());
+        offset += 8;
+        
+        // latitude
+        bytes[offset..offset+8].copy_from_slice(&self.latitude.to_le_bytes());
+        offset += 8;
+        
+        // longitude
+        bytes[offset..offset+8].copy_from_slice(&self.longitude.to_le_bytes());
+        offset += 8;
+        
+        // altitude
+        bytes[offset..offset+8].copy_from_slice(&self.altitude.to_le_bytes());
+        offset += 8;
+        
+        // speed
+        bytes[offset..offset+8].copy_from_slice(&self.speed.to_le_bytes());
+        offset += 8;
+        
+        // heading
+        bytes[offset..offset+8].copy_from_slice(&self.heading.to_le_bytes());
+        offset += 8;
+        
+        // satellites
+        bytes[offset] = self.satellites;
+        offset += 1;
+        
+        // hdop
+        bytes[offset..offset+4].copy_from_slice(&self.hdop.to_le_bytes());
+        offset += 4;
+        
+        // fix_quality
+        bytes[offset] = self.fix_quality;
+        offset += 1;
+        
+        // valid
+        bytes[offset] = if self.valid { 1 } else { 0 };
+        
+        bytes
+    }
+    
+    // 从字节数组反序列化
+    fn from_bytes(bytes: &[u8; 63]) -> Self {
+        let mut offset = 0;
+        
+        let timestamp = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let gps_time_raw = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        let gps_time = if gps_time_raw.is_nan() { None } else { Some(gps_time_raw) };
+        offset += 8;
+        
+        let latitude = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let longitude = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let altitude = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let speed = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let heading = f64::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+        ]);
+        offset += 8;
+        
+        let satellites = bytes[offset];
+        offset += 1;
+        
+        let hdop = f32::from_le_bytes([
+            bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3]
+        ]);
+        offset += 4;
+        
+        let fix_quality = bytes[offset];
+        offset += 1;
+        
+        let valid = bytes[offset] == 1;
+        
+        Self {
+            timestamp,
+            gps_time,
+            latitude,
+            longitude,
+            altitude,
+            speed,
+            heading,
+            satellites,
+            hdop,
+            fix_quality,
+            valid,
+        }
+    }
+}
+
+// GPS数据包也简化
+#[derive(Debug)]
+struct GpsPacket {
+    data: GpsData,
+    sequence: u64,  // 可选：如果需要序列号
+}
+
+impl GpsPacket {
+    // 包含序列号的序列化（71字节）
+    fn to_bytes_with_sequence(&self) -> [u8; 71] {
+        let mut bytes = [0u8; 71];
+        
+        // 序列号 (8字节)
+        bytes[0..8].copy_from_slice(&self.sequence.to_le_bytes());
+        
+        // GPS数据 (63字节)
+        let gps_bytes = self.data.to_bytes();
+        bytes[8..71].copy_from_slice(&gps_bytes);
+        
+        bytes
+    }
+    
+    fn from_bytes_with_sequence(bytes: &[u8; 71]) -> Self {
+        let sequence = u64::from_le_bytes([
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5], bytes[6], bytes[7]
+        ]);
+        
+        let mut gps_bytes = [0u8; 63];
+        gps_bytes.copy_from_slice(&bytes[8..71]);
+        let data = GpsData::from_bytes(&gps_bytes);
+        
+        Self { data, sequence }
+    }
+}
+
+// 模拟GPS数据生成器
+struct MockGpsGenerator {
+    start_lat: f64,
+    start_lon: f64,
+    current_lat: f64,
+    current_lon: f64,
+    current_alt: f64,
+    current_speed: f64,
+    current_heading: f64,
+    time_offset: f64,
+    sequence: u64,
+}
+
+impl MockGpsGenerator {
+    fn new() -> Self {
+        // 模拟起始位置（北京天安门）
+        let start_lat = 39.9042;
+        let start_lon = 116.4074;
+        
+        Self {
+            start_lat,
+            start_lon,
+            current_lat: start_lat,
+            current_lon: start_lon,
+            current_alt: 50.0,
+            current_speed: 60.0, // km/h
+            current_heading: 90.0, // 向东
+            time_offset: 0.0,
+            sequence: 0,
+        }
+    }
+    
+    // 生成下一个GPS数据点
+    fn next_gps_data(&mut self) -> GpsData {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+        
+        // 模拟移动（简单的直线运动）
+        let dt = 1.0; // 1秒间隔
+        let distance_km = self.current_speed * dt / 3600.0; // 转换为km
+        
+        // 简单的坐标更新（忽略地球曲率）
+        let lat_change = distance_km * self.current_heading.to_radians().cos() / 111.0;
+        let lon_change = distance_km * self.current_heading.to_radians().sin() / 
+                        (111.0 * self.current_lat.to_radians().cos());
+        
+        self.current_lat += lat_change;
+        self.current_lon += lon_change;
+        
+        // 添加一些随机变化
+        self.current_speed += (rand::random::<f64>() - 0.5) * 10.0;
+        self.current_speed = self.current_speed.max(0.0).min(120.0);
+        
+        self.current_heading += (rand::random::<f64>() - 0.5) * 20.0;
+        self.current_heading = self.current_heading % 360.0;
+        
+        self.current_alt += (rand::random::<f64>() - 0.5) * 5.0;
+        self.current_alt = self.current_alt.max(0.0).min(1000.0);
+        
+        // 模拟GPS精度变化
+        let satellites = 8 + (rand::random::<f64>() * 4.0) as u8;
+        let hdop = 0.8 + rand::random::<f32>() * 2.0;
+        let fix_quality = if satellites >= 6 { 2 } else { 1 };
+        
+        self.sequence += 1;
+        
+        GpsData {
+            timestamp,
+            gps_time: Some(timestamp),
+            latitude: self.current_lat + (rand::random::<f64>() - 0.5) * 0.0001, // 添加GPS噪声
+            longitude: self.current_lon + (rand::random::<f64>() - 0.5) * 0.0001,
+            altitude: self.current_alt,
+            speed: self.current_speed,
+            heading: self.current_heading,
+            satellites,
+            hdop,
+            fix_quality,
+            valid: true,
+        }
+    }
+}
+
+// 简化的GPS线程（采集+存储）
+fn gps_thread(stats: Arc<PerformanceStats>) -> Result<()> {
+    let test_mode = is_test_mode();
+    
+    if test_mode {
+        println!("启动GPS采集+存储线程 (测试模式)...");
+        
+        let mut generator = MockGpsGenerator::new();
+        let gps_interval = Duration::from_millis(1000); // 1Hz
+        
+        // 创建GPS文件
+        let mut gps_file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open("gps_data.bin")?;
+        
+        while !SHOULD_STOP.load(Ordering::Relaxed) {
+            let gps_data = generator.next_gps_data();
+            
+            // 直接写入文件
+            let bytes = gps_data.to_bytes();
+            gps_file.write_all(&bytes)?;
+            
+            stats.gps_packets.fetch_add(1, Ordering::Relaxed);
+            
+            std::thread::sleep(gps_interval);
+        }
+        
+        gps_file.flush()?;
+        println!("GPS线程退出");
+    } else {
+        println!("启动GPS采集+存储线程 (硬件模式)...");
+        real_gps_acquisition(stats)?;
+    }
+    
+    Ok(())
+}
+
+// 真实GPS实现
+fn real_gps_acquisition(stats: Arc<PerformanceStats>) -> Result<()> {
+    use std::io::{BufRead, BufReader};
+    use serialport::SerialPort;
+    
+    // 打开串口GPS设备 (根据实际设备调整)
+    let mut port = serialport::new("/dev/ttyUSB0", 9600)
+        .timeout(Duration::from_millis(1000))
+        .open()?;
+    
+    let mut reader = BufReader::new(port.try_clone()?);
+    let mut gps_file = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .open("gps_data.bin")?;
+    
+    let mut sequence = 0u64;
+    
+    while !SHOULD_STOP.load(Ordering::Relaxed) {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(_) => {
+                if let Some(gps_data) = parse_nmea_sentence(&line, sequence) {
+                    let bytes = gps_data.to_bytes();
+                    gps_file.write_all(&bytes)?;
+                    stats.gps_packets.fetch_add(1, Ordering::Relaxed);
+                    sequence += 1;
+                }
+            }
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    
+    Ok(())
+}
+
+// NMEA句子解析
+fn parse_nmea_sentence(sentence: &str, sequence: u64) -> Option<GpsData> {
+    if sentence.starts_with("$GPGGA") || sentence.starts_with("$GNGGA") {
+        let parts: Vec<&str> = sentence.split(',').collect();
+        if parts.len() >= 15 {
+            // 解析GPGGA句子
+            let lat = parse_coordinate(parts[2], parts[3])?;
+            let lon = parse_coordinate(parts[4], parts[5])?;
+            let alt = parts[9].parse().unwrap_or(0.0);
+            let satellites = parts[7].parse().unwrap_or(0);
+            let hdop = parts[8].parse().unwrap_or(99.9);
+            let fix_quality = parts[6].parse().unwrap_or(0);
+            
+            Some(GpsData {
+                timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
+                gps_time: Some(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64()),
+                latitude: lat,
+                longitude: lon,
+                altitude: alt,
+                speed: 0.0, // GPGGA不包含速度
+                heading: 0.0, // GPGGA不包含航向
+                satellites,
+                hdop,
+                fix_quality,
+                valid: fix_quality > 0,
+            })
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn parse_coordinate(coord_str: &str, direction: &str) -> Option<f64> {
+    if coord_str.is_empty() || direction.is_empty() {
+        return None;
+    }
+    
+    let coord: f64 = coord_str.parse().ok()?;
+    let degrees = (coord / 100.0).floor();
+    let minutes = coord - degrees * 100.0;
+    let decimal_degrees = degrees + minutes / 60.0;
+    
+    match direction {
+        "S" | "W" => Some(-decimal_degrees),
+        "N" | "E" => Some(decimal_degrees),
+        _ => None,
+    }
+}
+
 // 性能监控线程（增强版）
 fn performance_monitor_thread(stats: Arc<PerformanceStats>) {
     let mut last_samples = 0u64;
@@ -631,102 +1170,80 @@ fn performance_monitor_thread(stats: Arc<PerformanceStats>) {
 }
 
 fn main() -> Result<()> {
-    println!("启动AD7982三通道1MSPS PWM硬件定时采集系统...");
+    let test_mode = is_test_mode();
     
-    // 创建PWM控制器
-    let pwm_controller = PWMController::new(SAMPLES_PER_SECOND);
+    if test_mode {
+        println!("🧪 启动AD7982三通道1MSPS + GPS采集系统 (测试模式)...");
+        println!("   - 模拟3通道ADC数据生成");
+        println!("   - 模拟GPS轨迹生成");
+        println!("   - 真实性能测试");
+    } else {
+        println!("🔧 启动AD7982三通道1MSPS + GPS采集系统 (硬件模式)...");
+    }
     
-    // 配置PWM硬件定时器
-    pwm_controller.setup_all_channels()?;
-    
-    // 设置信号处理
-    let pwm_controller_for_signal = PWMController::new(SAMPLES_PER_SECOND);
-    ctrlc::set_handler(move || {
-        println!("收到停止信号，正在安全关闭...");
-        SHOULD_STOP.store(true, Ordering::Relaxed);
-        let _ = pwm_controller_for_signal.disable_all_channels();
-    }).expect("设置信号处理失败");
-    
+    // 创建通道
     let (data_sender, data_receiver) = mpsc::channel();
-    let ctx = Context::create()?;
+    let (gps_sender, gps_receiver) = mpsc::channel();
+    
     let stats = Arc::new(PerformanceStats::new());
     
-    // 启动存储线程
+    // 启动GPS线程（采集+存储）
+    let stats_clone = stats.clone();
+    let _gps_handle = thread::spawn(move || {
+        if let Err(e) = gps_thread(stats_clone) {
+            eprintln!("GPS线程错误: {}", e);
+        }
+    });
+    
+    // 启动ADC存储线程
     let stats_clone = stats.clone();
     let _storage_handle = thread::spawn(move || {
         if let Err(e) = high_performance_storage_thread(data_receiver, stats_clone) {
-            eprintln!("存储线程错误: {}", e);
+            eprintln!("ADC存储线程错误: {}", e);
         }
-        println!("存储线程退出");
     });
     
-    // 启动采集线程（不保存handle，让它们独立运行）
+    // 启动ADC采集线程
     for (i, dev_name) in CHANNELS.iter().enumerate() {
-        let ctx = ctx.clone();
         let dev_name = dev_name.to_string();
         let sender = data_sender.clone();
         let stats_clone = stats.clone();
         
         thread::spawn(move || {
-            if let Err(e) = pwm_driven_acquisition_thread(i, dev_name, ctx, sender, stats_clone) {
-                eprintln!("通道 {} 采集线程错误: {}", i, e);
+            if test_mode {
+                if let Err(e) = mock_adc_acquisition_thread(i, dev_name, sender, stats_clone) {
+                    eprintln!("模拟ADC通道 {} 采集线程错误: {}", i, e);
+                }
+            } else {
+                let ctx = Context::create().unwrap();
+                if let Err(e) = pwm_driven_acquisition_thread(i, dev_name, ctx, sender, stats_clone) {
+                    eprintln!("通道 {} 采集线程错误: {}", i, e);
+                }
             }
-            println!("通道 {} 采集线程退出", i);
         });
     }
     
-    // 等待采集线程启动
+    // 等待线程启动
     std::thread::sleep(Duration::from_millis(500));
     
-    // 启用PWM硬件定时器，开始采集
-    pwm_controller.enable_all_channels()?;
-    
-    println!("PWM硬件定时采集已启动，按Ctrl+C停止...");
-    
-    // 主线程负责性能监控
-    let mut last_samples = 0u64;
-    let mut last_time = Instant::now();
-    
-    while !SHOULD_STOP.load(Ordering::Relaxed) {
-        std::thread::sleep(Duration::from_secs(5));
-        
-        let current_samples = stats.samples_collected.load(Ordering::Relaxed);
-        let current_time = Instant::now();
-        let elapsed = current_time.duration_since(last_time).as_secs_f64();
-        
-        let samples_per_sec = (current_samples - last_samples) as f64 / elapsed;
-        let total_msps = samples_per_sec / 1_000_000.0;
-        let per_channel_msps = total_msps / CHANNELS.len() as f64;
-        
-        println!(
-            "PWM采集状态 - 总采样率: {:.2} MSPS, 每通道: {:.2} MSPS, 总计: {} M samples",
-            total_msps,
-            per_channel_msps,
-            current_samples / 1_000_000
-        );
-        
-        stats.report();
-        
-        // 检查采样率是否达标
-        if per_channel_msps < 0.95 {
-            eprintln!("警告: 采样率低于预期 ({:.2} < 1.0 MSPS)", per_channel_msps);
-        }
-        
-        last_samples = current_samples;
-        last_time = current_time;
+    if test_mode {
+        println!("🚀 模拟采集已启动，按Ctrl+C停止...");
+        println!("📊 将生成以下测试文件:");
+        println!("   - ch0_1msps_data.bin (1kHz正弦波)");
+        println!("   - ch1_1msps_data.bin (5kHz正弦波)");
+        println!("   - ch2_1msps_data.bin (10kHz正弦波)");
+        println!("   - gps_data.bin (北京移动轨迹)");
+    } else {
+        // 真实硬件模式的PWM配置
+        let pwm_controller = PWMController::new(SAMPLES_PER_SECOND);
+        pwm_controller.setup_all_channels()?;
+        pwm_controller.enable_all_channels()?;
+        println!("🔧 PWM硬件定时采集已启动，按Ctrl+C停止...");
     }
     
-    println!("正在停止采集...");
+    // 性能监控循环
+    performance_monitor_thread(stats);
     
-    // 禁用PWM
-    pwm_controller.disable_all_channels()?;
-    
-    // 关闭数据发送端，让存储线程退出
-    drop(data_sender);
-    
-    // 给线程一些时间优雅退出
-    std::thread::sleep(Duration::from_millis(1000));
-    
-    println!("PWM硬件定时采集系统已安全退出");
+    println!("系统已安全退出");
     Ok(())
 } 
