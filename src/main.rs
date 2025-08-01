@@ -13,6 +13,26 @@ use std::time::UNIX_EPOCH;
 use std::path::Path;
 use sysfs_gpio::{Direction, Pin};
 
+// 添加缺失的常量定义
+const TEST_MODE: bool = false;
+const SAMPLES_PER_SECOND: u32 = 1_000_000;
+const BUFFER_SIZE: usize = 100_000;
+const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
+const PWM_CHIPS: [u32; 3] = [0, 0, 0];
+const PWM_CHANNELS: [u32; 3] = [0, 1, 2];
+
+// 全局停止标志
+static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
+
+// 数据包结构
+#[derive(Debug, Clone)]
+struct DataPacket {
+    channel_id: usize,
+    sequence: u64,
+    timestamp: f64,
+    data: Vec<u16>,
+}
+
 // IIO设备路径配置
 const IIO_DEVICE_PATHS: [&str; 3] = if TEST_MODE {
     ["test_device0", "test_device1", "test_device2"]  // 测试模式
