@@ -665,14 +665,23 @@ fn optimized_storage_thread_24bit(
         
         // 24位数据处理：每个样本3字节
         let buffer = write_buffers.get_mut(&channel_id).unwrap();
-        for &sample in &packet.data {
-            // 假设sample是u32，包含18位有效数据
-            let bytes = [
-                ((sample >> 16) & 0xFF) as u8,
-                ((sample >> 8) & 0xFF) as u8,
-                (sample & 0xFF) as u8,
-            ];
-            buffer.extend_from_slice(&bytes);
+        
+        // 每3个字节组成一个18位样本
+        for chunk in packet.data.chunks(3) {
+            if chunk.len() == 3 {
+                // 将3个u8字节组合成18位样本
+                let sample: u32 = (chunk[0] as u32) | 
+                                 ((chunk[1] as u32) << 8) | 
+                                 ((chunk[2] as u32) << 16);
+                
+                // 重新打包为3字节格式
+                let bytes = [
+                    ((sample >> 16) & 0xFF) as u8,
+                    ((sample >> 8) & 0xFF) as u8,
+                    (sample & 0xFF) as u8,
+                ];
+                buffer.extend_from_slice(&bytes);
+            }
         }
         
         // 更积极的批量写入策略
