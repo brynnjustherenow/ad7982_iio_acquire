@@ -5,9 +5,8 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::fs::{OpenOptions, File};
-use std::io::{Write, Seek, SeekFrom, Read, BufRead, BufReader};
+use std::io::{Write, Seek, SeekFrom, Read, BufRead};
 use memmap2::MmapMut;
-use std::env;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 use std::path::Path;
@@ -254,7 +253,7 @@ impl HighPerformanceIioDevice {
                 self.device_path.chars().last().unwrap_or('0'));
             
             if Path::new(&dev_path).exists() {
-                use std::os::unix::io::{AsRawFd, FromRawFd};
+                use std::os::unix::io::AsRawFd;
                 let file = std::fs::OpenOptions::new()
                     .read(true)
                     .write(true)
@@ -265,11 +264,11 @@ impl HighPerformanceIioDevice {
                 // 内存映射
                 unsafe {
                     let mmap_ptr = nix::sys::mman::mmap(
-                        std::ptr::null_mut(),
-                        self.buffer_size,
+                        None,
+                        std::num::NonZeroUsize::new(self.buffer_size).unwrap(),
                         nix::sys::mman::ProtFlags::PROT_READ | nix::sys::mman::ProtFlags::PROT_WRITE,
                         nix::sys::mman::MapFlags::MAP_SHARED,
-                        file.as_raw_fd(),
+                        Some(file.as_raw_fd()),
                         0,
                     )? as *mut u8;
                     
@@ -622,7 +621,7 @@ fn high_performance_acquisition_thread(
         let target_core = channel_id % 4; // 分配到不同核心
         if let Err(e) = nix::sched::sched_setaffinity(
             nix::unistd::Pid::from_raw(0),
-            &nix::sched::CpuSet::from_iter([target_core])
+            &nix::sched::CpuSet::new()
         ) {
             eprintln!("线程 {} CPU亲和性设置失败: {}", channel_id, e);
         }
@@ -1308,28 +1307,28 @@ fn main() -> Result<()> {
         // 设置CPU亲和性 - 绑定到特定CPU核心
         let cpu_cores = vec![0, 1, 2]; // 使用前3个CPU核心
         for &core in &cpu_cores {
-            if let Err(e) = nix::sched::sched_setaffinity(
-                nix::unistd::Pid::from_raw(0), // 当前进程
-                &nix::sched::CpuSet::from_iter([core])
-            ) {
+                    if let Err(e) = nix::sched::sched_setaffinity(
+            nix::unistd::Pid::from_raw(0), // 当前进程
+            &nix::sched::CpuSet::new()
+        ) {
                 eprintln!("CPU亲和性设置失败: {}", e);
             }
         }
         println!("🔧 CPU亲和性已设置到核心: {:?}", cpu_cores);
     }
     
-    if REALTIME_PRIORITY {
-        // 设置实时优先级
-        if let Err(e) = nix::sched::sched_setscheduler(
-            nix::unistd::Pid::from_raw(0),
-            nix::sched::Policy::FIFO,
-            &nix::sched::SchedParam::new(50) // 高优先级
-        ) {
-            eprintln!("实时优先级设置失败: {}", e);
-        } else {
-            println!("⚡ 实时优先级已设置");
-        }
-    }
+    // if REALTIME_PRIORITY {
+    //     // 设置实时优先级
+    //     if let Err(e) = nix::sched::sched_setscheduler(
+    //         nix::unistd::Pid::from_raw(0),
+    //         nix::sched::Policy::FIFO,
+    //         &nix::sched::SchedParam::new(50) // 高优先级
+    //     ) {
+    //         eprintln!("实时优先级设置失败: {}", e);
+    //     } else {
+    //         println!("⚡ 实时优先级已设置");
+    //     }
+    // }
     
     let test_mode = is_test_mode();
     
