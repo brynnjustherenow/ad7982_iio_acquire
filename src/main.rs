@@ -1,80 +1,158 @@
 
-use libiio::{Context, Buffer};
 use anyhow::Result;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
-use std::fs::OpenOptions;
-use std::io::{Write, Seek, SeekFrom};
+use std::fs::{OpenOptions, File};
+use std::io::{Write, Seek, SeekFrom, Read, BufRead, BufReader};
 use memmap2::MmapMut;
 use std::env;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
+use std::path::Path;
+use sysfs_gpio::{Direction, Pin};
 
-// 全局配置
-const TEST_MODE: bool = false; // 或者通过环境变量控制
-const CHANNELS: [&str; 3] = if TEST_MODE {
-    ["test_device0", "test_device1", "test_device2"]
+// IIO设备路径配置
+const IIO_DEVICE_PATHS: [&str; 3] = if TEST_MODE {
+    ["test_device0", "test_device1", "test_device2"]  // 测试模式
 } else {
-    ["iio:device0", "iio:device1", "iio:device2"]
+    ["iio:device0", "iio:device1", "iio:device2"]     // 实际IIO设备
 };
 
-// 检查是否为测试模式
-fn is_test_mode() -> bool {
-    env::var("ADC_TEST_MODE").unwrap_or_default() == "1" || TEST_MODE
+// IIO操作函数
+struct IioDevice {
+    device_path: String,
+    cnv_pin: Option<Pin>,
 }
 
-const SAMPLES_PER_SECOND: u32 = 1_000_000; // 每秒100万个点
-const BUFFER_SIZE: usize = 100_000; // 100K samples buffer (100ms数据)
-const PWM_CHIPS: [u32; 3] = [0, 0, 0]; // PWM芯片编号
-const PWM_CHANNELS: [u32; 3] = [0, 1, 2]; // PWM通道编号
-
-static SHOULD_STOP: AtomicBool = AtomicBool::new(false);
-
-#[derive(Debug)]
-struct DataPacket {
-    channel_id: usize,
-    data: Vec<u16>,
-    timestamp: Instant,
-    sequence: u64,
-    samples_count: usize,
-}
-
-struct PerformanceStats {
-    samples_collected: AtomicU64,
-    bytes_written: AtomicU64,
-    buffer_overruns: AtomicU64,
-    acquisition_errors: AtomicU64,
-    gps_packets: AtomicU64,
-}
-
-impl PerformanceStats {
-    fn new() -> Self {
-        Self {
-            samples_collected: AtomicU64::new(0),
-            bytes_written: AtomicU64::new(0),
-            buffer_overruns: AtomicU64::new(0),
-            acquisition_errors: AtomicU64::new(0),
-            gps_packets: AtomicU64::new(0),
-        }
+impl IioDevice {
+    fn new(device_name: &str, cnv_gpio: Option<u64>) -> Result<Self> {
+        let device_path = if device_name.starts_with("test_") {
+            device_name.to_string()  // 测试模式
+        } else {
+            format!("/sys/bus/iio/devices/{}", device_name)
+        };
+        
+        let cnv_pin = if let Some(gpio_num) = cnv_gpio {
+            let pin = Pin::new(gpio_num);
+            pin.export()?;
+            pin.set_direction(Direction::Out)?;
+            pin.set_value(0)?;  // 初始为低电平
+            Some(pin)
+        } else {
+            None
+        };
+        
+        Ok(IioDevice {
+            device_path,
+            cnv_pin,
+        })
     }
     
-    fn report(&self) {
-        let samples = self.samples_collected.load(Ordering::Relaxed);
-        let bytes = self.bytes_written.load(Ordering::Relaxed);
-        let overruns = self.buffer_overruns.load(Ordering::Relaxed);
-        let errors = self.acquisition_errors.load(Ordering::Relaxed);
-        let gps_packets = self.gps_packets.load(Ordering::Relaxed);
+    // 触发ADC转换
+    fn trigger_conversion(&self) -> Result<()> {
+        if let Some(ref pin) = self.cnv_pin {
+            pin.set_value(1)?;  // 拉高触发转换
+            std::thread::sleep(Duration::from_nanos(100)); // 短暂延时
+            pin.set_value(0)?;  // 拉低
+        }
+        Ok(())
+    }
+    
+    // 读取单个ADC值
+    fn read_raw_value(&self) -> Result<u16> {
+        if self.device_path.starts_with("test_") {
+            // 测试模式：返回模拟数据
+            return Ok((rand::random::<f64>() * 65535.0) as u16);
+        }
         
-        println!(
-            "性能统计 - 采集: {} M samples, 写入: {} MB, 溢出: {}, 错误: {}, GPS数据包: {}",
-            samples / 1_000_000,
-            bytes / 1024 / 1024,
-            overruns,
-            errors,
-            gps_packets
-        );
+        let raw_path = format!("{}/in_voltage0_raw", self.device_path);
+        let data = std::fs::read_to_string(&raw_path)?;
+        let value: u16 = data.trim().parse().unwrap_or(0);
+        Ok(value)
+    }
+    
+    // 配置采样缓冲区
+    fn setup_buffer(&self, buffer_size: usize) -> Result<()> {
+        if self.device_path.starts_with("test_") {
+            return Ok(()); // 测试模式跳过
+        }
+        
+        // 启用通道
+        let scan_elements_path = format!("{}/scan_elements", self.device_path);
+        if Path::new(&scan_elements_path).exists() {
+            let enable_path = format!("{}/in_voltage0_en", scan_elements_path);
+            std::fs::write(&enable_path, "1")?;
+        }
+        
+        // 设置缓冲区大小
+        let buffer_path = format!("{}/buffer", self.device_path);
+        if Path::new(&buffer_path).exists() {
+            let length_path = format!("{}/length", buffer_path);
+            std::fs::write(&length_path, buffer_size.to_string())?;
+            
+            // 启用缓冲区
+            let enable_path = format!("{}/enable", buffer_path);
+            std::fs::write(&enable_path, "1")?;
+        }
+        
+        Ok(())
+    }
+    
+    // 批量读取缓冲区数据
+    fn read_buffer_data(&self, count: usize) -> Result<Vec<u16>> {
+        if self.device_path.starts_with("test_") {
+            // 测试模式：生成模拟数据
+            let mut data = Vec::with_capacity(count);
+            for _ in 0..count {
+                data.push((rand::random::<f64>() * 65535.0) as u16);
+            }
+            return Ok(data);
+        }
+        
+        let buffer_path = format!("{}/buffer", self.device_path);
+        let dev_path = format!("/dev/iio:device{}", 
+            self.device_path.chars().last().unwrap_or('0'));
+        
+        if Path::new(&dev_path).exists() {
+            // 从字符设备读取
+            let mut file = File::open(&dev_path)?;
+            let mut buffer = vec![0u8; count * 2]; // 2字节/样本
+            file.read_exact(&mut buffer)?;
+            
+            // 转换为u16数组
+            let mut data = Vec::with_capacity(count);
+            for chunk in buffer.chunks_exact(2) {
+                let value = u16::from_le_bytes([chunk[0], chunk[1]]);
+                data.push(value);
+            }
+            Ok(data)
+        } else {
+            // 回退到单点读取
+            let mut data = Vec::with_capacity(count);
+            for _ in 0..count {
+                self.trigger_conversion()?;
+                std::thread::sleep(Duration::from_micros(1)); // 1us采样间隔
+                data.push(self.read_raw_value()?);
+            }
+            Ok(data)
+        }
+    }
+}
+
+impl Drop for IioDevice {
+    fn drop(&mut self) {
+        // 清理GPIO资源
+        if let Some(ref pin) = self.cnv_pin {
+            let _ = pin.unexport();
+        }
+        
+        // 禁用缓冲区
+        if !self.device_path.starts_with("test_") {
+            let enable_path = format!("{}/buffer/enable", self.device_path);
+            let _ = std::fs::write(&enable_path, "0");
+        }
     }
 }
 
@@ -197,73 +275,73 @@ impl PWMController {
     }
 }
 
-// PWM驱动的高性能采集线程
-fn pwm_driven_acquisition_thread(
+// PWM驱动的采集线程（使用sysfs）
+fn sysfs_acquisition_thread(
     channel_id: usize,
     dev_name: String,
-    ctx: Context,
     data_sender: mpsc::Sender<DataPacket>,
     stats: Arc<PerformanceStats>,
 ) -> Result<()> {
-    let dev = ctx.find_device(&dev_name)
-        .ok_or_else(|| anyhow::anyhow!("设备 {} 未找到", dev_name))?;
+    println!("启动sysfs ADC通道 {} 采集线程 ({}MSPS)...", 
+             channel_id, SAMPLES_PER_SECOND as f64 / 1_000_000.0);
     
-    let ch = dev.find_channel("voltage0", false)
-        .ok_or_else(|| anyhow::anyhow!("通道 voltage0 未找到"))?;
-    ch.enable();
+    // 创建IIO设备（GPIO引脚根据实际硬件配置）
+    let cnv_gpio = match channel_id {
+        0 => Some(17),  // GPIO17 for channel 0
+        1 => Some(18),  // GPIO18 for channel 1  
+        2 => Some(19),  // GPIO19 for channel 2
+        _ => None,
+    };
     
-    // 创建大buffer，让PWM+DMA连续工作
-    let mut buf = Buffer::create(dev, BUFFER_SIZE)?;
+    let mut device = IioDevice::new(&dev_name, cnv_gpio)?;
+    device.setup_buffer(BUFFER_SIZE)?;
+    
     let mut sequence = 0u64;
+    let batch_size = BUFFER_SIZE.min(10000);
+    let batch_interval = Duration::from_nanos(
+        (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
+    );
     
-    println!("通道 {} 开始PWM驱动采集 ({}MSPS, buffer: {}K samples)...", 
-             channel_id, SAMPLES_PER_SECOND as f64 / 1_000_000.0, BUFFER_SIZE / 1000);
-    
-    // 等待PWM启动
-    std::thread::sleep(Duration::from_millis(100));
+    let mut last_batch_time = Instant::now();
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
         let start_time = Instant::now();
         
-        // 等待硬件填满buffer（由PWM+DMA驱动，无软件时间抖动）
-        match buf.refill() {
-            Ok(_) => {
-                let data = buf.read::<u16>().to_vec();
-                let samples_count = data.len();
+        // 批量读取数据
+        match device.read_buffer_data(batch_size) {
+            Ok(data) => {
+                let packet = DataPacket {
+                    channel_id,
+                    sequence,
+                    timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
+                    data,
+                };
                 
-                if samples_count > 0 {
-                    let packet = DataPacket {
-                        channel_id,
-                        data,
-                        timestamp: start_time,
-                        sequence,
-                        samples_count,
-                    };
-                    
-                    // 更新统计
-                    stats.samples_collected.fetch_add(samples_count as u64, Ordering::Relaxed);
-                    
-                    // 发送数据包
-                    if data_sender.send(packet).is_err() {
-                        break; // 接收端关闭
-                    }
-                    
-                    sequence += 1;
-                } else {
-                    // Buffer为空，可能是硬件问题
-                    stats.buffer_overruns.fetch_add(1, Ordering::Relaxed);
-                    std::thread::sleep(Duration::from_millis(1));
+                if data_sender.send(packet).is_err() {
+                    break; // 接收端已关闭
                 }
+                
+                stats.samples_collected.fetch_add(batch_size as u64, Ordering::Relaxed);
+                sequence += 1;
             }
             Err(e) => {
-                eprintln!("通道 {} 采集失败: {}", channel_id, e);
+                eprintln!("通道 {} 采集错误: {}", channel_id, e);
                 stats.acquisition_errors.fetch_add(1, Ordering::Relaxed);
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
             }
         }
+        
+        // 控制采样率
+        let elapsed = start_time.elapsed();
+        if elapsed < batch_interval {
+            std::thread::sleep(batch_interval - elapsed);
+        }
+        
+        last_batch_time = Instant::now();
     }
     
-    println!("通道 {} PWM采集线程退出", channel_id);
+    println!("sysfs ADC通道 {} 采集线程退出", channel_id);
     Ok(())
 }
 
@@ -1204,7 +1282,7 @@ fn main() -> Result<()> {
     });
     
     // 启动ADC采集线程
-    for (i, dev_name) in CHANNELS.iter().enumerate() {
+    for (i, dev_name) in IIO_DEVICE_PATHS.iter().enumerate() {
         let dev_name = dev_name.to_string();
         let sender = data_sender.clone();
         let stats_clone = stats.clone();
@@ -1215,9 +1293,8 @@ fn main() -> Result<()> {
                     eprintln!("模拟ADC通道 {} 采集线程错误: {}", i, e);
                 }
             } else {
-                let ctx = Context::create().unwrap();
-                if let Err(e) = pwm_driven_acquisition_thread(i, dev_name, ctx, sender, stats_clone) {
-                    eprintln!("通道 {} 采集线程错误: {}", i, e);
+                if let Err(e) = sysfs_acquisition_thread(i, dev_name, sender, stats_clone) {
+                    eprintln!("通道 {} sysfs采集线程错误: {}", i, e);
                 }
             }
         });
