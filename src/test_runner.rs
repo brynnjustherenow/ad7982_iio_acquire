@@ -1,6 +1,5 @@
 use anyhow::Result;
-use std::sync::Arc;
-use crate::{PerformanceStats, SHOULD_STOP};
+use crate::{SHOULD_STOP};
 use crate::test_utils::test_helpers;
 
 // 独立的测试运行器

@@ -5,7 +5,7 @@ use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 use std::fs::{OpenOptions, File};
-use std::io::{Write, Seek, SeekFrom, Read, BufRead};
+use std::io::{Write, Seek, SeekFrom, Read};
 use memmap2::MmapMut;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
@@ -268,7 +268,7 @@ impl HighPerformanceIioDevice {
                         std::num::NonZeroUsize::new(self.buffer_size).unwrap(),
                         nix::sys::mman::ProtFlags::PROT_READ | nix::sys::mman::ProtFlags::PROT_WRITE,
                         nix::sys::mman::MapFlags::MAP_SHARED,
-                        Some(file.as_raw_fd()),
+                        Some(&file),
                         0,
                     )? as *mut u8;
                     
