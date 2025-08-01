@@ -297,7 +297,7 @@ fn sysfs_acquisition_thread(
     device.setup_buffer(BUFFER_SIZE)?;
     
     let mut sequence = 0u64;
-    let batch_size = BUFFER_SIZE.min(10000);
+    let batch_size = BUFFER_SIZE.min(10000).unwrap();
     let batch_interval = Duration::from_nanos(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
@@ -321,7 +321,7 @@ fn sysfs_acquisition_thread(
                     break; // 接收端已关闭
                 }
                 
-                stats.samples_collected.fetch_add(batch_size as u64, Ordering::Relaxed);
+                stats.samples_collected.fetch_add(data.len() as u64, Ordering::Relaxed);
                 sequence += 1;
             }
             Err(e) => {
@@ -416,7 +416,7 @@ fn mock_adc_acquisition_thread(
     let mut sequence = 0u64;
     
     // 模拟硬件缓冲区大小
-    let batch_size = BUFFER_SIZE.min(10000); // 每次生成10K样本
+    let batch_size = BUFFER_SIZE.min(10000).unwrap(); // 每次生成10K样本
     let batch_interval = Duration::from_nanos(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
