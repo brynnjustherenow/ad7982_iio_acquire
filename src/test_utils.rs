@@ -178,11 +178,15 @@ pub fn mock_adc_acquisition_thread(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
     
-    let mut last_batch_time = std::time::Instant::now();
+    let mut next_batch_time = std::time::Instant::now();
     let mut rng = rand::thread_rng();
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
-        let start_time = std::time::Instant::now();
+        // 等待到下一个批次时间
+        let now = std::time::Instant::now();
+        if now < next_batch_time {
+            std::thread::sleep(next_batch_time - now);
+        }
         
         // 生成模拟24位数据 (u8数组)
         let data = generator.generate_batch(batch_size);
@@ -207,12 +211,8 @@ pub fn mock_adc_acquisition_thread(
             sequence += 1;
         }
         
-        // 精确定时，模拟真实采样率
-        let elapsed = last_batch_time.elapsed();
-        if elapsed < batch_interval {
-            std::thread::sleep(batch_interval - elapsed);
-        }
-        last_batch_time = std::time::Instant::now();
+        // 计算下一个批次时间
+        next_batch_time += batch_interval;
         
         // 偶尔模拟一些"硬件问题"
         if sequence % 10000 == 0 && rng.gen::<f64>() < 0.001 {
