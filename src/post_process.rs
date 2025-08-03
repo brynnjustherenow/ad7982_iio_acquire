@@ -574,13 +574,7 @@ impl StreamingCsvConverter {
         println!("🚀 开始高性能流式转换 (预估{}M样本)...", self.total_samples / 1_000_000);
         
         let base_timestamp_ns = self.extract_base_timestamp()?;
-        
-        // 从数据目录名提取基础时间戳（纳秒）
-        let base_timestamp_ns = self.extract_base_timestamp()?;
-        println!("📅 基础时间戳: {} ({})", base_timestamp_ns, 
-                 chrono::DateTime::from_timestamp_nanos(base_timestamp_ns as i64)
-                     .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string())
-                     .unwrap_or_else(|| "Invalid timestamp".to_string()));
+        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
         
         // 计算每个文件的实际数据大小
         let adc_files = [
@@ -1252,6 +1246,13 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
+
+
+
+
+
+
 
 
 
