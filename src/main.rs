@@ -1345,13 +1345,40 @@ fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String) {
         
         stats.report();
         
-        // 检查采样率是否达标
-        if per_channel_msps < 0.95 {
+        // 检查采样率是否达标 - 但在程序结束时跳过警告
+        if per_channel_msps < 0.95 && !SHOULD_STOP.load(Ordering::Relaxed) {
             eprintln!("警告: 采样率低于预期 ({:.2} < 1.0 MSPS)", per_channel_msps);
         }
         
         last_samples = current_samples;
         last_time = current_time;
+    }
+    
+    // 程序结束时等待一下，让最后的数据处理完成
+    println!("⏳ 等待最后的数据处理完成...");
+    std::thread::sleep(Duration::from_millis(500));
+    
+    // 最终统计报告
+    let final_samples = stats.samples_collected.load(Ordering::Relaxed);
+    let final_bytes = stats.bytes_written.load(Ordering::Relaxed);
+    
+    println!("\n📊 最终统计报告:");
+    println!("===============");
+    println!("总采集样本: {} ({:.2}M)", final_samples, final_samples as f64 / 1_000_000.0);
+    println!("总写入字节: {} ({:.2}MB)", final_bytes, final_bytes as f64 / 1_000_000.0);
+    println!("平均每样本: {:.1} 字节", final_bytes as f64 / final_samples as f64);
+    
+    // 检查数据完整性
+    let expected_bytes_per_sample = 3.0; // 24位 = 3字节
+    let actual_bytes_per_sample = final_bytes as f64 / final_samples as f64;
+    let data_integrity = (actual_bytes_per_sample / expected_bytes_per_sample) * 100.0;
+    
+    println!("数据完整性: {:.1}%", data_integrity);
+    
+    if data_integrity < 95.0 {
+        println!("⚠️  数据可能不完整，建议检查存储过程");
+    } else {
+        println!("✅ 数据完整性良好");
     }
 }
 
@@ -1442,7 +1469,7 @@ fn main() -> Result<()> {
     // 启动ADC存储线程
     let stats_clone = stats.clone();
     let data_dir_clone = data_dir.clone();
-    let _storage_handle = thread::spawn(move || {
+    let storage_handle = thread::spawn(move || {
         if let Err(e) = high_performance_storage_thread(data_receiver, stats_clone, data_dir_clone) {
             eprintln!("ADC存储线程错误: {}", e);
         }
@@ -1488,9 +1515,25 @@ fn main() -> Result<()> {
     }
     
     // 性能监控循环
-    performance_monitor_thread(stats, data_dir);
+    performance_monitor_thread(stats.clone(), data_dir.clone());
     
-    println!("系统已安全退出");
+    // 等待存储线程完成，确保所有数据都写入完成
+    println!("⏳ 等待存储线程完成...");
+    if let Err(e) = storage_handle.join() {
+        eprintln!("存储线程异常退出: {:?}", e);
+    }
+    
+    // 最终检查文件大小
+    println!("\n📁 最终文件检查:");
+    for i in 0..CHANNELS.len() {
+        let file_path = format!("{}/ch{}_1msps_data.bin", data_dir, i);
+        if let Ok(metadata) = std::fs::metadata(&file_path) {
+            let size_mb = metadata.len() as f64 / 1024.0 / 1024.0;
+            println!("   ch{}_1msps_data.bin: {:.2} MB", i, size_mb);
+        }
+    }
+    
+    println!("✅ 系统已安全退出");
     Ok(())
 } 
 // 添加缺失的函数和结构体
