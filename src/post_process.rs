@@ -1460,7 +1460,7 @@ fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Res
         ])?;
     }
     
-    self.parallel_convert_and_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
+    self.parallel_convert_and_write(&mut csv_writer,  include_gps)?;
     
     println!("✅ 并行完整CSV转换完成: {}", output_file);
     Ok(())
