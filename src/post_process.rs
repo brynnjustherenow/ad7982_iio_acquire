@@ -1000,8 +1000,7 @@ enum OutputFormat {
 }
 
 impl CsvConverter {
-    fn convert_with_user_choice(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
-        let format = self.select_output_format();
+    fn convert_with_user_choice(&self, base_output_name: &str, include_gps: bool,format:&OutputFormat) -> Result<()> {
         let estimated_size = self.estimate_output_size(&format, include_gps)?;
         
         println!("\n🚀 开始转换 (预计大小: {:.2}GB)...", estimated_size);
@@ -1504,7 +1503,9 @@ fn main() -> Result<()> {
     
     // 4. 创建转换器并选择输出格式
     let converter = CsvConverter::new(&selected_data.path)?;
+    let output_format = converter.select_output_format();
     // 5. 计算实际预计大小
+    let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
     
     println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
     
@@ -1540,6 +1541,7 @@ fn main() -> Result<()> {
     println!("\n⚠️  即将开始数据转换:");
     println!("   源目录: {}", selected_data.path);
     println!("   目标设备: {}", selected_storage.device);
+    println!("   输出格式: {:?}", output_format);
     println!("   包含GPS: {}", if include_gps { "是" } else { "否" });
     println!("   预计大小: {:.2}GB", required_space_gb);
     println!();
@@ -1565,7 +1567,7 @@ fn main() -> Result<()> {
     };
     
     // 11. 开始转换 - 让用户选择格式
-    converter.convert_with_user_choice(&output_base, include_gps)?;
+    converter.convert_with_user_choice(&output_base, include_gps,&output_format)?;
     
     // 12. 同步文件系统
     println!("🔄 正在同步文件系统...");
@@ -1589,5 +1591,4 @@ fn main() -> Result<()> {
     
     Ok(())
 }
-
 
