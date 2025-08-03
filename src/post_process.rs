@@ -11,9 +11,9 @@ use std::collections::HashMap;
 use memmap2::MmapOptions;
 use rayon::prelude::*;
 
-// 性能优化常量
-const MEGA_BATCH_SIZE: usize = 10000;  // 10K行批量
-const WRITE_BUFFER_SIZE: usize = 16 * 1024 * 1024;  // 16MB缓冲区
+// 常量定义
+const MEGA_BATCH_SIZE: usize = 100_000;
+const WRITE_BUFFER_SIZE: usize = 8 * 1024 * 1024; // 8MB
 const GPS_COVERAGE_NS: u128 = 1_000_000_000;  // 1秒GPS覆盖
 const PROGRESS_UPDATE_INTERVAL: usize = 100_000;
 
@@ -91,27 +91,20 @@ impl FastFileReader {
     }
 }
 
-// 字符串缓存优化
+// 字符串缓存
 struct StringCache {
     cache: HashMap<u32, String>,
-    buffer: String,
 }
 
 impl StringCache {
     fn new() -> Self {
         Self {
-            cache: HashMap::with_capacity(65536),
-            buffer: String::with_capacity(32),
+            cache: HashMap::new(),
         }
     }
     
     fn get_or_format(&mut self, value: u32) -> &str {
-        if !self.cache.contains_key(&value) {
-            self.buffer.clear();
-            self.buffer.push_str(&value.to_string());
-            self.cache.insert(value, self.buffer.clone());
-        }
-        &self.cache[&value]
+        self.cache.entry(value).or_insert_with(|| value.to_string())
     }
 }
 
@@ -145,13 +138,14 @@ fn ultra_fast_csv_write(
     writer: &mut csv::Writer<BufWriter<File>>,
     string_cache: &mut StringCache,
     base_timestamp_ns: u128,
+    include_gps: bool,  // 添加这个参数
 ) -> Result<()> {
     let mut records = Vec::with_capacity(MEGA_BATCH_SIZE);
     
     for (index, samples) in samples_batch {
         let timestamp_ns = base_timestamp_ns + *index as u128;
         
-        let mut record = Vec::with_capacity(13);
+        let mut record = Vec::new();
         record.push(timestamp_ns.to_string());
         record.push(index.to_string());
         
@@ -160,22 +154,26 @@ fn ultra_fast_csv_write(
             record.push(string_cache.get_or_format(sample).to_string());
         }
         
-        // GPS数据
-        if let Some(gps) = gps_data {
-            record.extend_from_slice(&[
-                format!("{:.8}", gps.latitude),
-                format!("{:.8}", gps.longitude),
-                format!("{:.2}", gps.altitude),
-                format!("{:.2}", gps.speed),
-                format!("{:.2}", gps.heading),
-                gps.satellites.to_string(),
-                format!("{:.2}", gps.hdop),
-                gps.valid.to_string(),
-            ]);
-        } else {
-            record.extend_from_slice(&[
-                "0.0", "0.0", "0.0", "0.0", "0.0", "0", "0.0", "0"
-            ].iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        // GPS数据 - 只有在include_gps为true时才添加
+        if include_gps {
+            if let Some(gps) = gps_data {
+                record.extend_from_slice(&[
+                    format!("{:.8}", gps.latitude),
+                    format!("{:.8}", gps.longitude),
+                    format!("{:.2}", gps.altitude),
+                    format!("{:.2}", gps.speed),
+                    format!("{:.2}", gps.heading),
+                    gps.satellites.to_string(),
+                    format!("{:.2}", gps.hdop),
+                    gps.valid.to_string(),
+                ]);
+            } else {
+                record.extend_from_slice(&[
+                    "0.0".to_string(), "0.0".to_string(), "0.0".to_string(), 
+                    "0.0".to_string(), "0.0".to_string(), "0".to_string(), 
+                    "0.0".to_string(), "0".to_string()
+                ]);
+            }
         }
         
         records.push(record);
@@ -302,13 +300,14 @@ impl CsvConverter {
                 break;
             }
             
-            // 批量写入CSV
+            // 批量写入CSV - 传递include_gps参数
             ultra_fast_csv_write(
                 &batch_samples,
                 None, // GPS处理可以单独优化
                 csv_writer,
                 &mut string_cache,
                 base_timestamp_ns,
+                include_gps,  // 添加这个参数
             )?;
             
             total_samples += batch_samples.len() as u64;
@@ -1703,9 +1702,6 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
-
-
-
 
 
 
