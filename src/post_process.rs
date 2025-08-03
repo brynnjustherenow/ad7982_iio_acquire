@@ -1208,7 +1208,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-    
+    impl CsvConverter {
     fn convert_matlab_binary(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
         println!("🚀 生成MATLAB兼容二进制格式...");
         
