@@ -1505,7 +1505,6 @@ fn main() -> Result<()> {
     // 4. 创建转换器并选择输出格式
     let converter = CsvConverter::new(&selected_data.path)?;
     // 5. 计算实际预计大小
-    let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
     
     println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
     
