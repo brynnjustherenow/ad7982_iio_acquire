@@ -106,18 +106,17 @@ impl MockGpsGenerator {
         }
     }
     
-    // 生成下一个GPS数据点
+    // 生成下一个GPS数据点 - 使用纳秒时间戳
     pub fn next_gps_data(&mut self) -> GpsData {
-        let timestamp = SystemTime::now()
+        let timestamp_ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
-            .as_secs_f64();
+            .as_nanos();
         
-        // 模拟移动（简单的直线运动）
-        let dt = 1.0; // 1秒间隔
-        let distance_km = self.current_speed * dt / 3600.0; // 转换为km
+        // 模拟移动
+        let dt = 1.0;
+        let distance_km = self.current_speed * dt / 3600.0;
         
-        // 简单的坐标更新（忽略地球曲率）
         let lat_change = distance_km * self.current_heading.to_radians().cos() / 111.0;
         let lon_change = distance_km * self.current_heading.to_radians().sin() / 
                         (111.0 * self.current_lat.to_radians().cos());
@@ -125,27 +124,14 @@ impl MockGpsGenerator {
         self.current_lat += lat_change;
         self.current_lon += lon_change;
         
-        // 添加一些随机变化
         let mut rng = rand::thread_rng();
-        self.current_speed += (rng.gen::<f64>() - 0.5) * 10.0;
-        self.current_speed = self.current_speed.max(0.0).min(120.0);
-        
-        self.current_heading += (rng.gen::<f64>() - 0.5) * 20.0;
-        self.current_heading = self.current_heading % 360.0;
-        
-        self.current_alt += (rng.gen::<f64>() - 0.5) * 5.0;
-        self.current_alt = self.current_alt.max(0.0).min(1000.0);
-        
-        // 模拟GPS精度变化
-        let satellites = 8 + (rng.gen::<f64>() * 4.0) as u8;
-        let hdop = 0.8 + rng.gen::<f32>() * 2.0;
-        let fix_quality = if satellites >= 6 { 2 } else { 1 };
-        
-        self.sequence += 1;
+        let satellites = rng.gen_range(4..12);
+        let hdop = rng.gen_range(0.8..2.5);
+        let fix_quality = if satellites >= 4 { 1 } else { 0 };
         
         GpsData {
-            timestamp,
-            gps_time: timestamp, // 直接使用f64
+            timestamp_ns,
+            gps_time: timestamp_ns as f64 / 1_000_000_000.0,
             latitude: self.current_lat + (rng.gen::<f64>() - 0.5) * 0.0001,
             longitude: self.current_lon + (rng.gen::<f64>() - 0.5) * 0.0001,
             altitude: self.current_alt,
@@ -154,7 +140,7 @@ impl MockGpsGenerator {
             satellites,
             hdop,
             fix_quality,
-            valid: 1, // 使用u8: 1表示true
+            valid: 1,
         }
     }
 }

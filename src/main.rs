@@ -1009,11 +1009,11 @@ fn optimized_storage_thread_24bit(
     Ok(())
 }
 
-// GPS数据结构 - 修正类型定义
+// GPS数据结构 - 修正类型定义，使用纳秒时间戳
 #[derive(Debug, Clone)]
 #[repr(C, packed)]
 pub struct GpsData {
-    pub timestamp: f64,           // 8字节
+    pub timestamp_ns: u128,      // 16字节 - 改为纳秒时间戳
     pub gps_time: f64,           // 8字节 (使用f64，NaN表示None)
     pub latitude: f64,           // 8字节
     pub longitude: f64,          // 8字节
@@ -1027,12 +1027,12 @@ pub struct GpsData {
 }
 
 impl GpsData {
-    pub fn to_bytes(&self) -> [u8; 63] {
-        let mut bytes = [0u8; 63];
+    pub fn to_bytes(&self) -> [u8; 71] {
+        let mut bytes = [0u8; 71];
         let mut offset = 0;
         
-        bytes[offset..offset+8].copy_from_slice(&self.timestamp.to_le_bytes());
-        offset += 8;
+        bytes[offset..offset+16].copy_from_slice(&self.timestamp_ns.to_le_bytes());
+        offset += 16;
         
         let gps_time = if self.gps_time.is_nan() { f64::NAN } else { self.gps_time };
         bytes[offset..offset+8].copy_from_slice(&gps_time.to_le_bytes());
@@ -1063,14 +1063,16 @@ impl GpsData {
         bytes
     }
     
-    pub fn from_bytes(bytes: &[u8; 63]) -> Self {
+    pub fn from_bytes(bytes: &[u8; 71]) -> Self {
         let mut offset = 0;
         
-        let timestamp = f64::from_le_bytes([
+        let timestamp_ns = u128::from_le_bytes([
             bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
-            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7]
+            bytes[offset+4], bytes[offset+5], bytes[offset+6], bytes[offset+7],
+            bytes[offset+8], bytes[offset+9], bytes[offset+10], bytes[offset+11],
+            bytes[offset+12], bytes[offset+13], bytes[offset+14], bytes[offset+15]
         ]);
-        offset += 8;
+        offset += 16;
         
         let gps_time = f64::from_le_bytes([
             bytes[offset], bytes[offset+1], bytes[offset+2], bytes[offset+3],
@@ -1122,7 +1124,7 @@ impl GpsData {
         let valid = bytes[offset];
         
         Self {
-            timestamp,
+            timestamp_ns,
             gps_time,
             latitude,
             longitude,
@@ -1226,7 +1228,7 @@ fn real_gps_acquisition(stats: Arc<PerformanceStats>, data_dir: String) -> Resul
     Ok(())
 }
 
-// NMEA句子解析
+// NMEA句子解析 - 生成纳秒时间戳
 fn parse_nmea_sentence(sentence: &str, sequence: u64) -> Option<GpsData> {
     if sentence.starts_with("$GPGGA") || sentence.starts_with("$GNGGA") {
         let parts: Vec<&str> = sentence.split(',').collect();
@@ -1239,18 +1241,24 @@ fn parse_nmea_sentence(sentence: &str, sequence: u64) -> Option<GpsData> {
             let hdop = parts[8].parse().unwrap_or(99.9);
             let fix_quality = parts[6].parse().unwrap_or(0);
             
+            // 转换为纳秒时间戳
+            let timestamp_ns = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            
             Some(GpsData {
-                timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
+                timestamp_ns,
                 gps_time: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64(),
                 latitude: lat,
                 longitude: lon,
                 altitude: alt,
-                speed: 0.0, // GPGGA不包含速度
-                heading: 0.0, // GPGGA不包含航向
+                speed: 0.0,
+                heading: 0.0,
                 satellites,
                 hdop,
                 fix_quality,
-                valid: if fix_quality > 0 { 1 } else { 0 }, // 转换为u8
+                valid: if fix_quality > 0 { 1 } else { 0 },
             })
         } else {
             None
