@@ -1067,131 +1067,6 @@ impl CsvConverter {
     }
 }
 
-fn main() -> Result<()> {
-    TerminalUI::clear_screen();
-    TerminalUI::print_header();
-    
-    // 1-2. 扫描和选择数据目录 (保持不变)
-    println!("🔍 正在扫描数据目录...");
-    let search_paths = ["/mnt/data_storage", "./", "/tmp", "/home"];
-    let data_dirs = DataScanner::scan_data_directories(&search_paths)?;
-    
-    if data_dirs.is_empty() {
-        println!("❌ 没有找到任何数据目录");
-        return Ok(());
-    }
-    
-    let selected_data = match TerminalUI::select_from_list(&data_dirs, "数据目录") {
-        Some(index) => &data_dirs[index],
-        None => {
-            println!("👋 已取消操作");
-            return Ok(());
-        }
-    };
-    
-    println!("✅ 已选择数据目录: {}", selected_data.name);
-    println!("   📊 原始数据: {}MB", selected_data.size_mb);
-    println!("    路径: {}", selected_data.path);
-    println!();
-    
-    // 3. 选择GPS选项
-    let include_gps = if selected_data.has_gps {
-        TerminalUI::confirm("是否包含GPS数据")
-    } else {
-        println!("ℹ️  该数据目录不包含GPS数据");
-        false
-    };
-    
-    // 4. 创建转换器并选择输出格式
-    let converter = CsvConverter::new(&selected_data.path)?;
-    
-    // 5. 计算实际预计大小
-    let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
-    
-    println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
-    
-    // 6-7. 扫描USB设备和选择
-    println!("🔍 正在扫描USB设备...");
-    let usb_devices = UsbScanner::scan_usb_devices()?;
-    
-    if usb_devices.is_empty() {
-        println!("❌ 没有找到任何USB设备");
-        return Ok(());
-    }
-    
-    let mut selected_storage = match TerminalUI::select_from_list(&usb_devices, "存储设备") {
-        Some(index) => usb_devices[index].clone(),
-        None => {
-            println!("👋 已取消操作");
-            return Ok(());
-        }
-    };
-    
-    println!("✅ 已选择存储设备: {}", selected_storage.device);
-    println!("   💾 可用空间: {:.1}GB", selected_storage.available_gb);
-    
-    // 8. 检查空间（使用计算得出的大小）
-    if selected_storage.available_gb < required_space_gb {
-        println!("❌ 存储设备空间不足");
-        println!("   需要: {:.2}GB", required_space_gb);
-        println!("   可用: {:.1}GB", selected_storage.available_gb);
-        return Ok(());
-    }
-    
-    // 9. 确认操作（显示实际预计大小）
-    println!("\n⚠️  即将开始数据转换:");
-    println!("   源目录: {}", selected_data.path);
-    println!("   目标设备: {}", selected_storage.device);
-    println!("   输出格式: {:?}", output_format);
-    println!("   包含GPS: {}", if include_gps { "是" } else { "否" });
-    println!("   预计大小: {:.2}GB", required_space_gb);
-    println!();
-    
-    if !TerminalUI::confirm("确认开始转换") {
-        println!("👋 已取消操作");
-        return Ok(());
-    }
-    
-    // 10. 挂载USB设备（如果需要）
-    let output_base = if selected_storage.is_local {
-        format!("./{}", selected_data.name)
-    } else {
-        let mount_point = if let Some(ref mount) = selected_storage.mount_point {
-            mount.clone()
-        } else {
-            println!("🔧 正在挂载USB设备...");
-            let mount = UsbScanner::mount_device(&selected_storage.device)?;
-            selected_storage.mount_point = Some(mount.clone());
-            mount
-        };
-        format!("{}/{}", mount_point, selected_data.name)
-    };
-    
-    // 11. 开始转换 - 让用户选择格式
-    converter.convert_with_user_choice(&output_base, include_gps)?;
-    
-    // 12. 同步文件系统
-    println!("🔄 正在同步文件系统...");
-    Command::new("sync").output()?;
-    
-    // 13. 清理
-    if let Some(mount_point) = &selected_storage.mount_point {
-        if mount_point.starts_with("/tmp/usb_mount_") {
-            println!("🔧 正在卸载USB设备...");
-            if let Err(e) = UsbScanner::unmount_device(mount_point) {
-                println!("⚠️  卸载失败: {}", e);
-                println!("请手动卸载: sudo umount {}", mount_point);
-            }
-        }
-    }
-    
-    println!();
-    println!("🎉 数据转换完成！");
-    println!("📄 输出文件已保存到: {}", output_base);
-    println!("💡 可以安全移除USB设备了");
-    
-    Ok(())
-}
 
     impl CsvConverter {
     fn convert_matlab_binary(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
@@ -1560,7 +1435,8 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
-
+impl CsvConverter {
+    
 fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
     println!("🚀 启动并行完整CSV转换...");
     
@@ -1592,6 +1468,7 @@ fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Res
     Ok(())
 }
 
+}
 fn parallel_convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
     println!("🚀 启动并行紧凑CSV转换...");
     
