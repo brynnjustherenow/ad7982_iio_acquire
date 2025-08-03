@@ -1058,7 +1058,7 @@ impl CsvConverter {
         
         Ok(())
     }
-    
+}
  
 impl CsvConverter {
     fn generate_info_file(&self, bin_file: &str, include_gps: bool) -> String {
