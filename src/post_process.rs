@@ -125,7 +125,6 @@ fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
                         (chunk[0] as u32);
             samples.push(sample);
         }
-  
     
     samples
 }
@@ -145,7 +144,6 @@ fn ultra_fast_csv_write(
         
         let mut record = Vec::with_capacity(13);
         record.push(timestamp_ns.to_string());
-        record.push(index.to_string());
         
         // 使用缓存的字符串
         for &sample in samples {
