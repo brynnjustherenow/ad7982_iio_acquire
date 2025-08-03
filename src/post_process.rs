@@ -1004,7 +1004,7 @@ def plot_preview(data, duration=1.0, start_time=0.0):
     mask = (data["time_sec"] >= start_time) & (data["time_sec"] <= start_time + duration)
     
     if not np.any(mask):
-        print(f"警告: 在时间范围 {start_time}-{start_time + duration} 秒内没有数据")
+        print("警告: 在时间范围内没有数据")
         return
     
     time_subset = data["time_sec"][mask]
@@ -1013,7 +1013,7 @@ def plot_preview(data, duration=1.0, start_time=0.0):
     ch2_subset = data["ch2"][mask]
     
     fig, axes = plt.subplots(3, 1, figsize=(12, 10))
-    fig.suptitle(f"ADC数据预览 ({start_time:.1f}-{start_time + duration:.1f} 秒)")
+    fig.suptitle("ADC数据预览")
     
     # 通道0
     axes[0].plot(time_subset, ch0_subset, "b-", linewidth=0.5)
@@ -1061,7 +1061,7 @@ def fft_analysis(data, channel="ch0", max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f"{channel.upper()} 频谱分析")
+    plt.title(channel.upper() + " 频谱分析")
     plt.xlabel("频率 (Hz)")
     plt.ylabel("幅度")
     plt.grid(True)
@@ -1290,7 +1290,7 @@ def fft_analysis(data, channel="ch0", max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f"{channel.upper()} 频谱分析")
+    plt.title(channel.upper() + " 频谱分析")
     plt.xlabel("频率 (Hz)")
     plt.ylabel("幅度")
     plt.grid(True)
@@ -1460,7 +1460,7 @@ def fft_analysis(data, channel="ch0", max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f"{channel.upper()} 频谱分析")
+    plt.title(channel.upper() + " 频谱分析")
     plt.xlabel("频率 (Hz)")
     plt.ylabel("幅度")
     plt.grid(True)
@@ -1825,6 +1825,160 @@ try
         
         % 读取批次数据
         raw_data = fread(fid, batch_count * 5, 'uint32');
+        if length(raw_data) < batch_count * 5
+            warning('数据读取不完整');
+            break;
+        end
+        
+        % 重新整形数据
+        raw_data = reshape(raw_data, 5, batch_count)';
+        
+        % 分离时间戳和ADC数据
+        timestamps(i:end_idx) = raw_data(:, 1) + raw_data(:, 2) * 2^32;
+        ch0(i:end_idx) = raw_data(:, 3);
+        ch1(i:end_idx) = raw_data(:, 4);
+        ch2(i:end_idx) = raw_data(:, 5);
+        
+        if mod(i, 500000) == 1
+            fprintf('已读取: %.1f%%\n', (end_idx/num_records)*100);
+        end
+    end
+    
+    fclose(fid);
+    
+    % 转换时间戳为相对时间(秒)
+    time_sec = double(timestamps - timestamps(1)) / 1e9;
+    
+    % 构建返回结构
+    data.timestamps_ns = timestamps;
+    data.time_sec = time_sec;
+    data.ch0 = ch0;
+    data.ch1 = ch1;
+    data.ch2 = ch2;
+    data.sample_rate = sample_rate;
+    data.num_samples = length(timestamps);
+    
+    fprintf('✅ 数据加载完成!\n');
+    fprintf('📊 样本数: %d\n', data.num_samples);
+    fprintf('⏱️  时长: %.2f 秒\n', time_sec(end));
+    
+catch ME
+    if fid ~= -1
+        fclose(fid);
+    end
+    rethrow(ME);
+end
+
+end
+
+%% 使用示例:
+%% data = load_adc_data();
+%% plot(data.time_sec, double(data.ch0));
+%% title('Channel 0 ADC Data');
+%% xlabel('Time (seconds)');
+%% ylabel('ADC Value');
+"#, 
+            bin_file,
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            bin_file,
+            bin_file
+        )
+    }
+    
+    fn generate_python_script(&self, bin_file: &str) -> String {
+        let part1 = self.generate_python_script_part1(bin_file);
+        let part2 = self.generate_python_script_part2();
+        let part3 = self.generate_python_script_part3();
+        
+        format!("{}{}{}", part1, part2, part3)
+    }
+    
+    fn generate_python_script_part1(&self, bin_file: &str) -> String {
+        format!(r#"#!/usr/bin/env python3
+"""
+AD7982 ADC数据加载器
+文件: {}
+生成时间: {}
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+import struct
+from pathlib import Path
+
+def load_adc_data(filename="{}"):
+    """加载AD7982 ADC二进制数据"""
+    
+    print(f"正在加载ADC数据: {{filename}}")
+    
+    with open(filename, "rb") as f:
+        # 读取文件头 (32字节)
+        magic = f.read(8).decode("ascii")
+        if magic != "ADC_DATA":
+            raise ValueError(f"文件格式错误: 魔数 '{{magic}}' != 'ADC_DATA'")
+        
+        version = struct.unpack("<I", f.read(4))[0]
+        sample_rate = struct.unpack("<I", f.read(4))[0]
+        num_channels = struct.unpack("<I", f.read(4))[0]
+        base_timestamp = struct.unpack("<Q", f.read(8))[0]
+        gps_flag = struct.unpack("<I", f.read(4))[0]
+        
+        print(f"文件版本: {{version}}")
+        print(f"采样率: {{sample_rate}} Hz")
+        print(f"通道数: {{num_channels}}")
+        print(f"GPS数据: {{'Yes' if gps_flag else 'No'}}")
+        
+        # 计算数据记录数
+        current_pos = f.tell()
+        f.seek(0, 2)  # 移到文件末尾
+        file_size = f.tell()
+        f.seek(current_pos)  # 回到数据开始位置
+        
+        record_size = 20  # 8字节时间戳 + 3*4字节ADC
+        num_records = (file_size - current_pos) // record_size
+        
+        print(f"数据记录数: {{num_records}}")
+        
+        # 预分配数组
+        timestamps = np.zeros(num_records, dtype=np.uint64)
+        ch0 = np.zeros(num_records, dtype=np.uint32)
+        ch1 = np.zeros(num_records, dtype=np.uint32)
+        ch2 = np.zeros(num_records, dtype=np.uint32)
+        
+        # 批量读取数据
+        batch_size = 100000
+        for i in range(0, num_records, batch_size):
+            end_idx = min(i + batch_size, num_records)
+            batch_count = end_idx - i
+            
+            # 读取批次数据 (每记录5个uint32)
+            raw_data = np.frombuffer(
+                f.read(batch_count * record_size), 
+                dtype=np.uint32
+            ).reshape(-1, 5)
+            
+            if len(raw_data)
+        let part2 = self.generate_python_script_part2();
+        let part3 = self.generate_python_script_part3();
+        
+        format!("{}{}{}", part1, part2, part3)
+    }
+    
+    fn generate_python_script_part1(&self, bin_file: &str) -> String {
+        format!(r#"#!/usr/bin/env python3
+"""
+AD7982 ADC数据加载器
+文件: {}
+生成时间: {}
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+import struct
+from pathlib import Path
+
+def load_adc_data(filename="{}"):
+    """加载AD7982 ADC二进制数据
         if length(raw_data) < batch_count * 5
             warning('数据读取不完整');
             break;
@@ -2296,6 +2450,8 @@ fn convert_samples_simd(data:
         offset += 8;
         
         let latitude = f
+
+
 
 
 
