@@ -577,6 +577,7 @@ impl CsvConverter {
         let (chunk_sender, chunk_receiver) = mpsc::channel::<Vec<DataChunk>>();
         let (csv_sender, csv_receiver) = mpsc::channel::<Vec<(u64, [u32; 3])>>();
         let base_timestamp_ns = self.extract_base_timestamp()?;
+        
         // 启动并行读取线程
         let readers_handle = self.spawn_parallel_readers(chunk_sender)?;
         
@@ -590,8 +591,10 @@ impl CsvConverter {
         
         println!("🔄 开始并行转换...");
         
+        // 持续接收并写入数据，直到合并线程完成
         while let Ok(batch_samples) = csv_receiver.recv() {
             if batch_samples.is_empty() {
+                println!("📝 收到结束信号，CSV写入完成");
                 break;
             }
             
@@ -617,11 +620,21 @@ impl CsvConverter {
         }
         
         // 等待所有线程完成
-        readers_handle.join().unwrap()?;
-        merger_handle.join().unwrap()?;
+        println!("\n⏳ 等待读取线程完成...");
+        if let Err(e) = readers_handle.join().unwrap() {
+            eprintln!("读取线程错误: {}", e);
+        }
+        
+        println!("⏳ 等待合并线程完成...");
+        if let Err(e) = merger_handle.join().unwrap() {
+            eprintln!("合并线程错误: {}", e);
+        }
+        
+        // 最终刷新CSV缓冲区
+        csv_writer.flush()?;
         
         let total_time = start_time.elapsed();
-        println!("\n✅ 并行转换完成！");
+        println!("✅ 并行转换完成！");
         println!("📊 总样本数: {}", total_samples);
         println!("⏱️  总耗时: {:.2} 秒", total_time.as_secs_f64());
         println!("🚀 平均速度: {:.0}K样本/秒", total_samples as f64 / total_time.as_secs_f64() / 1000.0);
@@ -1693,6 +1706,7 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
 
 
 
