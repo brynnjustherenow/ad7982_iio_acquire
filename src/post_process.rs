@@ -197,7 +197,10 @@ struct CsvConverter {
 }
 
 impl CsvConverter {
-    fn new(data_dir: &str) -> Result<Self> {
+ fn new(data_dir: &str) -> Result<Self> {
+        // 首先裁剪数据文件
+        Self::trim_data_files(data_dir)?;
+        
         // 检测数据格式
         let ch0_path = format!("{}/ch0_1msps_data.bin", data_dir);
         let file_size = std::fs::metadata(&ch0_path)?.len();
@@ -217,6 +220,98 @@ impl CsvConverter {
         })
     }
     
+    fn trim_data_files(data_dir: &str) -> Result<()> {
+        println!("🔧 正在裁剪数据文件，移除尾部空数据...");
+        
+        let mut min_valid_size = u64::MAX;
+        let mut file_info = Vec::new();
+        
+        // 1. 扫描所有通道文件，找到有效数据的结束位置
+        for channel_id in 0..3 {
+            let file_path = format!("{}/ch{}_1msps_data.bin", data_dir, channel_id);
+            if !Path::new(&file_path).exists() {
+                continue;
+            }
+            
+            let original_size = std::fs::metadata(&file_path)?.len();
+            let valid_size = Self::find_valid_data_end(&file_path)?;
+            
+            file_info.push((channel_id, file_path, original_size, valid_size));
+            min_valid_size = min_valid_size.min(valid_size);
+            
+            println!("   通道 {}: {}MB -> {}MB (移除 {}MB)", 
+                     channel_id,
+                     original_size / 1024 / 1024,
+                     valid_size / 1024 / 1024,
+                     (original_size - valid_size) / 1024 / 1024);
+        }
+        
+        // 2. 确保所有通道的数据长度一致（取最小值）
+        for (channel_id, file_path, original_size, valid_size) in file_info {
+            if min_valid_size < original_size {
+                Self::truncate_file(&file_path, min_valid_size)?;
+                println!("   ✂️  通道 {} 已裁剪到 {}MB", 
+                         channel_id, min_valid_size / 1024 / 1024);
+            }
+        }
+        
+        println!("✅ 数据文件裁剪完成，所有通道对齐到 {}MB", 
+                 min_valid_size / 1024 / 1024);
+        
+        Ok(())
+    }
+    
+    fn find_valid_data_end(file_path: &str) -> Result<u64> {
+        let file = File::open(file_path)?;
+        let file_size = file.metadata()?.len();
+        
+        if file_size == 0 {
+            return Ok(0);
+        }
+        
+        // 使用内存映射来高效扫描文件
+        let mmap = unsafe { MmapOptions::new().map(&file)? };
+        
+        // 从文件末尾开始向前扫描，寻找非零数据
+        const SCAN_CHUNK_SIZE: usize = 64 * 1024; // 64KB块
+        let mut valid_end = file_size;
+        
+        // 分块从后向前扫描
+        let mut pos = file_size as usize;
+        while pos > 0 {
+            let chunk_start = pos.saturating_sub(SCAN_CHUNK_SIZE);
+            let chunk = &mmap[chunk_start..pos];
+            
+            // 检查这个块是否包含非零数据
+            if let Some(last_nonzero) = chunk.iter().rposition(|&b| b != 0) {
+                valid_end = (chunk_start + last_nonzero + 1) as u64;
+                break;
+            }
+            
+            pos = chunk_start;
+            if pos == 0 {
+                valid_end = 0; // 整个文件都是零
+                break;
+            }
+        }
+        
+        // 确保结果按样本边界对齐
+        let bytes_per_sample = if file_size % 3 == 0 { 3 } else { 2 };
+        valid_end = (valid_end / bytes_per_sample as u64) * bytes_per_sample as u64;
+        
+        Ok(valid_end)
+    }
+    
+    fn truncate_file(file_path: &str, new_size: u64) -> Result<()> {
+        let file = OpenOptions::new()
+            .write(true)
+            .open(file_path)?;
+        
+        file.set_len(new_size)?;
+        file.sync_all()?;
+        
+        Ok(())
+    }
     fn extract_base_timestamp(&self) -> Result<u128> {
         let dir_name = Path::new(&self.data_dir)
             .file_name()
@@ -558,58 +653,40 @@ impl CsvConverter {
             let mut sample_offset = 0u64;
             
             loop {
-                // 同步读取所有通道的相同批次 - 确保对齐
-                let mut chunks = Vec::new();
-                let mut all_eof = true;
-                
-                for (channel_id, reader) in readers.iter_mut() {
-                    if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
-                        let samples = convert_samples_simd(data, bytes_per_sample);
-                        if !samples.is_empty() {
-                            chunks.push(DataChunk {
-                                channel_id: *channel_id,
-                                start_sample: sample_offset,
-                                samples,
-                            });
-                            all_eof = false;
-                        }
-                    } else {
-                        // 如果某个通道EOF，为保持对齐，填充空数据
+                 // 简化的同步读取 - 所有文件已经对齐
+            let mut chunks = Vec::new();
+            let mut has_data = false;
+            
+            for (channel_id, reader) in readers.iter_mut() {
+                if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
+                    let samples = convert_samples_simd(data, bytes_per_sample);
+                    if !samples.is_empty() {
                         chunks.push(DataChunk {
                             channel_id: *channel_id,
                             start_sample: sample_offset,
-                            samples: Vec::new(),
+                            samples,
                         });
+                        has_data = true;
                     }
-                }
-                
-                if all_eof {
-                    break;
-                }
-                
-                // 确保所有通道的样本数一致
-                let min_samples = chunks.iter()
-                    .filter(|c| !c.samples.is_empty())
-                    .map(|c| c.samples.len())
-                    .min()
-                    .unwrap_or(0);
-                
-                // 截断到最小长度，确保对齐
-                for chunk in chunks.iter_mut() {
-                    if chunk.samples.len() > min_samples {
-                        chunk.samples.truncate(min_samples);
-                    }
-                }
-                
-                sample_offset += min_samples as u64;
-                
-                if chunk_sender.send(chunks).is_err() {
-                    break;
                 }
             }
             
-            println!("📖 同步读取线程完成");
-            Ok(())
+            // 如果没有任何通道有数据，说明所有文件都读完了
+            if !has_data {
+                break;
+            }
+            
+            // 由于文件已经对齐，所有通道的样本数应该相同
+            let batch_size = chunks[0].samples.len();
+            sample_offset += batch_size as u64;
+            
+            if chunk_sender.send(chunks).is_err() {
+                break;
+            }
+        }
+        
+        println!("📖 同步读取线程完成");
+        Ok(())
         });
         
         Ok(handle)
