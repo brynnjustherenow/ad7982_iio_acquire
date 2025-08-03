@@ -1271,84 +1271,11 @@ impl CsvConverter {
     }
     
     // 使用紧凑格式的并行转换逻辑
-    self.parallel_convert_compact_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
     
     println!("✅ 并行紧凑CSV转换完成: {}", output_file);
     Ok(())
 }
 
-fn parallel_convert_compact_write(
-    &self,
-    csv_writer: &mut csv::Writer<BufWriter<File>>,
-    base_timestamp_ns: u128,
-    include_gps: bool,
-) -> Result<()> {
-    let (chunk_sender, chunk_receiver) = mpsc::channel::<Vec<DataChunk>>();
-    let (csv_sender, csv_receiver) = mpsc::channel::<Vec<(u64, [u32; 3])>>();
-    
-    // 启动并行读取线程
-    let readers_handle = self.spawn_parallel_readers(chunk_sender)?;
-    
-    // 启动数据合并线程
-    let merger_handle = self.spawn_data_merger(chunk_receiver, csv_sender)?;
-    
-    // 主线程负责紧凑CSV写入
-    let mut total_samples = 0u64;
-    let start_time = std::time::Instant::now();
-    
-    println!("🔄 开始并行紧凑转换...");
-    
-    while let Ok(batch_samples) = csv_receiver.recv() {
-        if batch_samples.is_empty() {
-            break;
-        }
-        
-        // 紧凑格式批量写入CSV
-        for (sample_index, samples) in batch_samples {
-            let timestamp_ns = base_timestamp_ns + (sample_index as u128 * 1_000_000_000 / self.sample_rate as u128);
-            
-            let mut record = vec![timestamp_ns.to_string()];
-            
-            // 添加3个通道数据
-            for &sample in &samples {
-                record.push(sample.to_string());
-            }
-            
-            if include_gps {
-                record.extend_from_slice(&[
-                    "0.0".to_string(), "0.0".to_string(), "0.0".to_string(),
-                    "0.0".to_string(), "0.0".to_string(), "0".to_string(),
-                    "0.0".to_string(), "0".to_string()
-                ]);
-            }
-            
-            csv_writer.write_record(&record)?;
-        }
-        
-        total_samples += batch_samples.len() as u64;
-        
-        // 进度显示
-        if total_samples % (MEGA_BATCH_SIZE as u64 * 10) == 0 {
-            let elapsed = start_time.elapsed();
-            let rate = total_samples as f64 / elapsed.as_secs_f64();
-            print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
-                   total_samples / 1_000_000, rate / 1000.0);
-            stdout().flush().unwrap();
-        }
-    }
-    
-    // 等待所有线程完成
-    readers_handle.join().unwrap()?;
-    merger_handle.join().unwrap()?;
-    
-    let total_time = start_time.elapsed();
-    println!("\n✅ 并行紧凑转换完成！");
-    println!("📊 总样本数: {}", total_samples);
-    println!("⏱️  总耗时: {:.2} 秒", total_time.as_secs_f64());
-    println!("🚀 平均速度: {:.0}K样本/秒", total_samples as f64 / total_time.as_secs_f64() / 1000.0);
-    
-    Ok(())
-}
     fn parallel_convert_matlab_binary(
         &self,
         writer: &mut BufWriter<File>,
