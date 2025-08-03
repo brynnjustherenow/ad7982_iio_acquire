@@ -621,23 +621,47 @@ impl CsvConverter {
         csv_sender: mpsc::Sender<Vec<(u64, [u32; 3])>>,
     ) -> Result<thread::JoinHandle<Result<()>>> {
         let handle = thread::spawn(move || -> Result<()> {
+            let mut total_processed = 0u64;
+            
             while let Ok(chunks) = chunk_receiver.recv() {
+                // 检查是否是结束信号（空chunks且所有通道都EOF）
                 if chunks.is_empty() {
+                    println!("🔀 收到结束信号，数据合并线程准备退出");
                     break;
+                }
+                
+                // 检查是否所有chunks都是空的
+                let all_empty = chunks.iter().all(|c| c.samples.is_empty());
+                if all_empty {
+                    println!("⚠️  收到全空批次，跳过处理");
+                    continue; // 跳过空批次，继续处理
                 }
                 
                 // 合并多通道数据
                 let merged_samples = Self::merge_channel_data(chunks)?;
                 
+                if merged_samples.is_empty() {
+                    println!("⚠️  合并后数据为空，跳过发送");
+                    continue; // 跳过空结果
+                }
+                
+                total_processed += merged_samples.len() as u64;
+                
                 if csv_sender.send(merged_samples).is_err() {
+                    println!("⚠️  CSV发送通道已关闭，数据合并线程退出");
                     break; // 接收端已关闭
+                }
+                
+                // 定期输出处理进度
+                if total_processed % 100_000 == 0 {
+                    println!("🔀 合并线程已处理: {}K样本", total_processed / 1000);
                 }
             }
             
             // 发送空批次表示结束
             let _ = csv_sender.send(Vec::new());
             
-            println!("🔀 数据合并线程完成");
+            println!("🔀 数据合并线程完成，总处理: {}样本", total_processed);
             Ok(())
         });
         
@@ -1593,6 +1617,7 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
 
 
 
