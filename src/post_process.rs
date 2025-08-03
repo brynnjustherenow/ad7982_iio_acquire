@@ -328,7 +328,7 @@ impl CsvConverter {
             
             // 逐样本写入CSV
             for i in 0..min_samples {
-                let timestamp_ns = base_timestamp_ns + (sample_index * 1_000_000_000 / self.sample_rate as u128);
+                let timestamp_ns = base_timestamp_ns + (sample_index as u128 * 1_000_000_000 / self.sample_rate as u128);
                 
                 let mut record = vec![
                     timestamp_ns.to_string(),
@@ -358,7 +358,7 @@ impl CsvConverter {
                 total_samples += 1;
                 
                 // 进度显示
-                if total_samples % PROGRESS_UPDATE_INTERVAL == 0 {
+                if total_samples % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                     let elapsed = start_time.elapsed();
                     let rate = total_samples as f64 / elapsed.as_secs_f64();
                     print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
@@ -459,7 +459,7 @@ impl CsvConverter {
             
             // 逐样本写入紧凑CSV (无sample_index)
             for i in 0..min_samples {
-                let timestamp_ns = base_timestamp_ns + (sample_index * 1_000_000_000 / self.sample_rate as u128);
+                let timestamp_ns = base_timestamp_ns + (sample_index as u128 * 1_000_000_000 / self.sample_rate as u128);
                 
                 let mut record = vec![timestamp_ns.to_string()];
                 
@@ -486,7 +486,7 @@ impl CsvConverter {
                 total_samples += 1;
                 
                 // 进度显示
-                if total_samples % PROGRESS_UPDATE_INTERVAL == 0 {
+                if total_samples % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                     let elapsed = start_time.elapsed();
                     let rate = total_samples as f64 / elapsed.as_secs_f64();
                     print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
@@ -1208,32 +1208,6 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-impl CsvConverter {
-    fn convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
-        println!("🚀 启动紧凑CSV转换...");
-        
-        let base_timestamp_ns = self.extract_base_timestamp()?;
-        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
-        
-        let csv_file = File::create(output_file)?;
-        let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
-        let mut csv_writer = csv::Writer::from_writer(buffered_writer);
-        
-        // 紧凑头部
-        if include_gps {
-            csv_writer.write_record(&[
-                "timestamp_ns", "ch0", "ch1", "ch2",
-                "lat", "lon", "alt", "speed", "heading", "sats", "hdop", "valid"
-            ])?;
-        } else {
-            csv_writer.write_record(&["timestamp_ns", "ch0", "ch1", "ch2"])?;
-        }
-        
-        self.parallel_convert_compact_csv(&mut csv_writer, base_timestamp_ns, include_gps)?;
-        
-        println!("✅ 紧凑CSV转换完成: {}", output_file);
-        Ok(())
-    }
     
     fn convert_matlab_binary(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
         println!("🚀 生成MATLAB兼容二进制格式...");
@@ -1602,6 +1576,7 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
+
 
 
 
