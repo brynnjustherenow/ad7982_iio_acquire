@@ -1540,7 +1540,6 @@ fn main() -> Result<()> {
     println!("\n⚠️  即将开始数据转换:");
     println!("   源目录: {}", selected_data.path);
     println!("   目标设备: {}", selected_storage.device);
-    println!("   输出格式: {:?}", output_format);
     println!("   包含GPS: {}", if include_gps { "是" } else { "否" });
     println!("   预计大小: {:.2}GB", required_space_gb);
     println!();
