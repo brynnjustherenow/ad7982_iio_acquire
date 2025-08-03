@@ -1,11 +1,11 @@
 use std::fs::{File, read_dir};
-use std::io::{Read, BufReader, Write, stdout, BufWriter, Seek, SeekFrom};
+use std::io::{Read, Write, stdout, BufWriter};
 use std::path::Path;
-use csv::Writer;
+use csv;
 use anyhow::Result;
 use std::env;
 use std::process::Command;
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::mpsc;
 use std::thread;
 use std::collections::HashMap;
 use memmap2::MmapOptions;
@@ -445,7 +445,7 @@ impl CsvConverter {
         Ok(handle)
     }
     
-    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(usize, Vec<u32>)>> {
+    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(u64, [u32; 3])>> {
         if chunks.is_empty() {
             return Ok(Vec::new());
         }
@@ -460,15 +460,15 @@ impl CsvConverter {
         let mut merged = Vec::new();
         
         for i in 0..min_samples {
-            let mut sample_set = vec![0u32; 3]; // 3个通道
+            let mut sample_set = [0u32; 3]; // 固定大小数组
             
             for chunk in &chunks {
-                if i < chunk.samples.len() {
+                if i < chunk.samples.len() && chunk.channel_id < 3 {
                     sample_set[chunk.channel_id] = chunk.samples[i];
                 }
             }
             
-            merged.push((i, sample_set));
+            merged.push((i as u64, sample_set));
         }
         
         Ok(merged)
@@ -734,8 +734,9 @@ impl TerminalUI {
     }
     
     fn print_header() {
-        println!("🚀 AD7982 数据转换工具 v2.0 (超高速版)");
-        println!("=" .repeat(50));
+        println!("{}", "=".repeat(50));
+        println!("🚀 AD7982 数据后处理工具 v{}", env!("CARGO_PKG_VERSION"));
+        println!("{}", "=".repeat(50));
         println!();
     }
     
@@ -1561,7 +1562,7 @@ impl CsvConverter {
             let file_path = format!("{}/ch{}_1msps_data.bin", self.data_dir, channel_id);
             let file = File::open(&file_path)?;
             let mmap = unsafe { MmapOptions::new().map(&file)? };
-            readers.push((channel_id, BinaryReader::new(mmap)));
+            readers.push((channel_id, BinaryReader::new(mmap, self.bytes_per_sample)));
         }
         
         let mut sample_offset = 0u64;
@@ -1611,8 +1612,7 @@ impl CsvConverter {
                     let rate = total_samples as f64 / elapsed.as_secs_f64();
                     print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
                            total_samples / 1_000_000, rate / 1000.0);
-                    use std::io::Write;
-                    std::io::stdout().flush().unwrap();
+                    stdout().flush().unwrap();
                 }
             }
             
@@ -1680,11 +1680,11 @@ struct BinaryReader {
 }
 
 impl BinaryReader {
-    fn new(mmap: memmap2::Mmap) -> Self {
+    fn new(mmap: memmap2::Mmap, bytes_per_sample: usize) -> Self {
         Self {
             mmap,
             position: 0,
-            bytes_per_sample: 3, // 默认3字节/样本
+            bytes_per_sample,
         }
     }
     
@@ -1703,6 +1703,12 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
+
+
+
+
+
+
 
 
 
