@@ -131,10 +131,9 @@ fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
 // 超大批量CSV写入
 fn ultra_fast_csv_write(
     samples_batch: &[(u64, [u32; 3])],
-    gps_data: Option<&GpsData>,
-    writer: &mut csv::Writer<BufWriter<File>>,
-    string_cache: &mut StringCache,
+    writer: &mut BufWriter<File>,
     base_timestamp_ns: u128,
+    include_gps: bool,
 ) -> Result<()> {
     // 预分配大缓冲区
     let mut buffer = String::with_capacity(samples_batch.len() * 64);
