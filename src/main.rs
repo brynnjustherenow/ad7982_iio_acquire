@@ -1309,7 +1309,7 @@ fn parse_coordinate(coord_str: &str, direction: &str) -> Option<f64> {
 }
 
 // 性能监控线程（增强版）
-fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String) {
+fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String, start_time: Instant) {
     let mut last_samples = 0u64;
     let mut last_time = Instant::now();
     let mut disk_check_counter = 0;
@@ -1331,16 +1331,18 @@ fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String) {
         let current_samples = stats.samples_collected.load(Ordering::Relaxed);
         let current_time = Instant::now();
         let elapsed = current_time.duration_since(last_time).as_secs_f64();
+        let total_elapsed = current_time.duration_since(start_time).as_secs_f64();
         
         let samples_per_sec = (current_samples - last_samples) as f64 / elapsed;
         let total_msps = samples_per_sec / 1_000_000.0;
         let per_channel_msps = total_msps / CHANNELS.len() as f64;
         
         println!(
-            "PWM采集状态 - 总采样率: {:.2} MSPS, 每通道: {:.2} MSPS, 总计: {} M samples",
+            "PWM采集状态 - 总采样率: {:.2} MSPS, 每通道: {:.2} MSPS, 总计: {} M samples, 运行: {:.1}分钟",
             total_msps,
             per_channel_msps,
-            current_samples / 1_000_000
+            current_samples / 1_000_000,
+            total_elapsed / 60.0
         );
         
         stats.report();
@@ -1357,32 +1359,13 @@ fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String) {
     // 程序结束时等待一下，让最后的数据处理完成
     println!("⏳ 等待最后的数据处理完成...");
     std::thread::sleep(Duration::from_millis(500));
-    
-    // 最终统计报告
-    let final_samples = stats.samples_collected.load(Ordering::Relaxed);
-    let final_bytes = stats.bytes_written.load(Ordering::Relaxed);
-    
-    println!("\n📊 最终统计报告:");
-    println!("===============");
-    println!("总采集样本: {} ({:.2}M)", final_samples, final_samples as f64 / 1_000_000.0);
-    println!("总写入字节: {} ({:.2}MB)", final_bytes, final_bytes as f64 / 1_000_000.0);
-    println!("平均每样本: {:.1} 字节", final_bytes as f64 / final_samples as f64);
-    
-    // 检查数据完整性
-    let expected_bytes_per_sample = 3.0; // 24位 = 3字节
-    let actual_bytes_per_sample = final_bytes as f64 / final_samples as f64;
-    let data_integrity = (actual_bytes_per_sample / expected_bytes_per_sample) * 100.0;
-    
-    println!("数据完整性: {:.1}%", data_integrity);
-    
-    if data_integrity < 95.0 {
-        println!("⚠️  数据可能不完整，建议检查存储过程");
-    } else {
-        println!("✅ 数据完整性良好");
-    }
 }
 
 fn main() -> Result<()> {
+    // 记录开始时间
+    let start_time = Instant::now();
+    let start_timestamp = SystemTime::now();
+    
     // 设置信号处理
     ctrlc::set_handler(|| {
         println!("\n🛑 收到停止信号，正在安全退出...");
@@ -1515,12 +1498,53 @@ fn main() -> Result<()> {
     }
     
     // 性能监控循环
-    performance_monitor_thread(stats.clone(), data_dir.clone());
+    performance_monitor_thread(stats.clone(), data_dir.clone(), start_time);
     
     // 等待存储线程完成，确保所有数据都写入完成
     println!("⏳ 等待存储线程完成...");
     if let Err(e) = storage_handle.join() {
         eprintln!("存储线程异常退出: {:?}", e);
+    }
+    
+    // 计算总运行时间
+    let total_duration = start_time.elapsed();
+    let total_seconds = total_duration.as_secs_f64();
+    
+    // 最终统计报告
+    let final_samples = stats.samples_collected.load(Ordering::Relaxed);
+    let final_bytes = stats.bytes_written.load(Ordering::Relaxed);
+    
+    println!("\n📊 最终统计报告:");
+    println!("===============");
+    println!("开始时间: {}", chrono::DateTime::<chrono::Local>::from(start_timestamp).format("%Y-%m-%d %H:%M:%S"));
+    println!("结束时间: {}", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"));
+    println!("采集时长: {:.2} 秒 ({:.1} 分钟)", total_seconds, total_seconds / 60.0);
+    println!("总采集样本: {} ({:.2}M)", final_samples, final_samples as f64 / 1_000_000.0);
+    println!("总写入字节: {} ({:.2}MB)", final_bytes, final_bytes as f64 / 1_000_000.0);
+    
+    // 计算平均采样率
+    if total_seconds > 0.0 {
+        let avg_samples_per_sec = final_samples as f64 / total_seconds;
+        let avg_total_msps = avg_samples_per_sec / 1_000_000.0;
+        let avg_per_channel_msps = avg_total_msps / CHANNELS.len() as f64;
+        
+        println!("平均采样率: {:.2} MSPS (总计), {:.2} MSPS (每通道)", avg_total_msps, avg_per_channel_msps);
+        println!("平均数据率: {:.2} MB/秒", final_bytes as f64 / total_seconds / 1_000_000.0);
+    }
+    
+    println!("平均每样本: {:.1} 字节", final_bytes as f64 / final_samples as f64);
+    
+    // 检查数据完整性
+    let expected_bytes_per_sample = 3.0; // 24位 = 3字节
+    let actual_bytes_per_sample = final_bytes as f64 / final_samples as f64;
+    let data_integrity = (actual_bytes_per_sample / expected_bytes_per_sample) * 100.0;
+    
+    println!("数据完整性: {:.1}%", data_integrity);
+    
+    if data_integrity < 95.0 {
+        println!("⚠️  数据可能不完整，建议检查存储过程");
+    } else {
+        println!("✅ 数据完整性良好");
     }
     
     // 最终检查文件大小
