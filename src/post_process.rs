@@ -111,7 +111,7 @@ struct DataDirectory {
 impl std::fmt::Display for DataDirectory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let datetime = chrono::DateTime::from_timestamp_nanos(self.timestamp as i64)
-            .unwrap_or_default()
+            .unwrap_or_else(|| chrono::Utc::now())
             .format("%Y-%m-%d %H:%M:%S");
         
         write!(f, "{} | {}MB→{}MB | {} 通道 | GPS:{}", 
@@ -728,7 +728,7 @@ impl StreamingCsvConverter {
             }
             
             // 显示进度和内存使用情况
-            if sample_index % PROGRESS_UPDATE_INTERVAL == 0 {
+            if sample_index % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                 let progress = (sample_index * 100) / actual_total_samples;
                 let elapsed = start_time.elapsed();
                 let rate = sample_index as f64 / elapsed.as_secs_f64();
@@ -747,7 +747,7 @@ impl StreamingCsvConverter {
                 stdout().flush().unwrap();
                 
                 // 检查内存使用情况
-                if sample_index % (PROGRESS_UPDATE_INTERVAL * 10) == 0 {
+                if sample_index % (PROGRESS_UPDATE_INTERVAL as u64 * 10) == 0 {
                     Self::check_memory_usage();
                 }
             }
@@ -1059,6 +1059,8 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
+
 
 
 
