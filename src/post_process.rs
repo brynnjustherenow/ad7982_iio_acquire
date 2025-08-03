@@ -445,7 +445,7 @@ impl CsvConverter {
         Ok(handle)
     }
     
-    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(usize, Vec<u32>)>> {
+    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(u64, [u32; 3])>> {
         if chunks.is_empty() {
             return Ok(Vec::new());
         }
@@ -460,15 +460,16 @@ impl CsvConverter {
         let mut merged = Vec::new();
         
         for i in 0..min_samples {
-            let mut sample_set = vec![0u32; 3]; // 3个通道
+            let mut sample_set = [0u32; 3]; // 3个通道的固定数组
             
             for chunk in &chunks {
-                if i < chunk.samples.len() {
+                if i < chunk.samples.len() && chunk.channel_id < 3 {
                     sample_set[chunk.channel_id] = chunk.samples[i];
                 }
             }
             
-            merged.push((i, sample_set));
+            // 使用样本索引作为第一个元素
+            merged.push((i as u64, sample_set));
         }
         
         Ok(merged)
@@ -1050,14 +1051,7 @@ impl CsvConverter {
         info_file: &str,
         include_gps: bool,
     ) -> Result<()> {
-        // 生成MATLAB读取脚本
-        let matlab_content = self.generate_matlab_script(bin_file, include_gps);
-        std::fs::write(matlab_script, matlab_content)?;
-        
-        // 生成Python读取脚本
-        let python_content = self.generate_python_script(bin_file, include_gps);
-        std::fs::write(python_script, python_content)?;
-        
+
         // 生成信息文件
         let info_content = self.generate_info_file(bin_file, include_gps);
         std::fs::write(info_file, info_content)?;
@@ -1065,333 +1059,7 @@ impl CsvConverter {
         Ok(())
     }
     
-    fn generate_matlab_script(&self, bin_file: &str, include_gps: bool) -> String {
-        let part1 = format!(r#"function data = load_adc_data()
-%% MATLAB ADC数据读取脚本 - 自动生成
-%% 文件: {}
-%% 时间戳精度: 纳秒
-
-    % 打开二进制文件
-    fid = fopen('{}', 'rb');
-    if fid == -1
-        error('无法打开文件: {}');
-    end
-    
-    try
-        % 读取文件头
-        magic = fread(fid, 8, 'char');
-        if ~strcmp(char(magic'), 'ADC_DATA')
-            error('无效的文件格式');
-        end
-        
-        version = fread(fid, 1, 'uint32');
-        sample_rate = fread(fid, 1, 'uint32');
-        num_channels = fread(fid, 1, 'uint32');
-        base_timestamp_ns = fread(fid, 1, 'uint64');
-        has_gps = fread(fid, 1, 'uint32');
-        
-        fprintf('文件版本: %d\n', version);
-        fprintf('采样率: %d Hz\n', sample_rate);
-        fprintf('通道数: %d\n', num_channels);
-        fprintf('基础时间戳: %d 纳秒\n', base_timestamp_ns);
-"#, bin_file, bin_file, bin_file);
-
-        let part2 = self.generate_matlab_script_part2();
-        let part3 = self.generate_matlab_script_part3();
-
-        format!("{}{}{}", part1, part2, part3)
-    }
-    
-    fn generate_matlab_script_part2(&self) -> String {
-        r#"        
-        % 读取数据 (每行: timestamp_ns(8字节) + ch0(4字节) + ch1(4字节) + ch2(4字节))
-        record_size = 8 + 4 * num_channels;  % 20字节/记录
-        
-        % 获取文件大小
-        fseek(fid, 0, 'eof');
-        file_size = ftell(fid);
-        fseek(fid, 32, 'bof');  % 跳过头部
-        
-        data_size = file_size - 32;
-        num_records = data_size / record_size;
-        
-        fprintf('预计记录数: %d\n', num_records);
-        
-        % 预分配数组
-        timestamps = zeros(num_records, 1, 'uint64');
-        ch0 = zeros(num_records, 1, 'uint32');
-        ch1 = zeros(num_records, 1, 'uint32');
-        ch2 = zeros(num_records, 1, 'uint32');
-"#.to_string()
-    }
-    
-    fn generate_matlab_script_part3(&self) -> String {
-        r#"        
-        % 批量读取数据
-        batch_size = 10000;
-        for i = 1:batch_size:num_records
-            end_idx = min(i + batch_size - 1, num_records);
-            batch_count = end_idx - i + 1;
-            
-            % 读取时间戳
-            timestamps_batch = fread(fid, batch_count, 'uint64');
-            timestamps(i:end_idx) = timestamps_batch;
-            
-            % 读取ADC数据
-            adc_data = fread(fid, [3, batch_count], 'uint32');
-            ch0(i:end_idx) = adc_data(1, :);
-            ch1(i:end_idx) = adc_data(2, :);
-            ch2(i:end_idx) = adc_data(3, :);
-        end
-        
-        fclose(fid);
-        
-        % 转换时间戳为秒（保持纳秒精度）
-        time_sec = double(timestamps) / 1e9;
-        
-        % 创建数据结构
-        data = struct();
-        data.timestamps_ns = timestamps;  % 原始纳秒时间戳
-        data.time_sec = time_sec;         % 秒时间戳
-        data.ch0 = ch0;
-        data.ch1 = ch1;
-        data.ch2 = ch2;
-        data.sample_rate = sample_rate;
-        data.base_timestamp_ns = base_timestamp_ns;
-        
-        fprintf('数据加载完成: %d 样本\n', length(ch0));
-        fprintf('时间范围: %.6f - %.6f 秒\n', time_sec(1), time_sec(end));
-        
-        % 可选：绘制数据预览
-        if nargout == 0
-            figure('Name', 'ADC数据预览');
-            
-            % 只绘制前1000个点作为预览
-            preview_count = min(1000, length(time_sec));
-            t_preview = time_sec(1:preview_count);
-            
-            subplot(3,1,1);
-            plot(t_preview, double(ch0(1:preview_count)));
-            title('Channel 0'); ylabel('ADC值'); grid on;
-            
-            subplot(3,1,2);
-            plot(t_preview, double(ch1(1:preview_count)));
-            title('Channel 1'); ylabel('ADC值'); grid on;
-            
-            subplot(3,1,3);
-            plot(t_preview, double(ch2(1:preview_count)));
-            title('Channel 2'); ylabel('ADC值'); grid on;
-            xlabel('时间 (秒)');
-        end
-        
-    catch ME
-        if fid ~= -1
-            fclose(fid);
-        end
-        rethrow(ME);
-    end
-end
-
-%% 使用示例:
-%% data = load_adc_data();
-%% plot(data.time_sec, double(data.ch0));
-%% 
-%% 频谱分析示例:
-%% Y = fft(double(data.ch0));
-%% f = (0:length(Y)-1) * data.sample_rate / length(Y);
-%% plot(f(1:end/2), abs(Y(1:end/2)));
-"#.to_string()
-    }
-}
-
-impl CsvConverter {
-    fn generate_python_script(&self, bin_file: &str, include_gps: bool) -> String {
-        let part1 = format!(r#"#!/usr/bin/env python3
-"""
-Python ADC数据读取脚本 - 自动生成
-文件: {}
-时间戳精度: 纳秒
-"""
-
-import numpy as np
-import struct
-import matplotlib.pyplot as plt
-from pathlib import Path
-
-def load_adc_data(filename='{}'):
-    """加载ADC二进制数据文件"""
-    
-    with open(filename, 'rb') as f:
-        # 读取文件头
-        magic = f.read(8)
-        if magic != b'ADC_DATA':
-            raise ValueError('无效的文件格式')
-        
-        version = struct.unpack('<I', f.read(4))[0]
-        sample_rate = struct.unpack('<I', f.read(4))[0]
-        num_channels = struct.unpack('<I', f.read(4))[0]
-        base_timestamp_ns = struct.unpack('<Q', f.read(8))[0]
-        has_gps = struct.unpack('<I', f.read(4))[0]
-        
-        print(f'文件版本: {{version}}')
-        print(f'采样率: {{sample_rate}} Hz')
-        print(f'通道数: {{num_channels}}')
-        print(f'基础时间戳: {{base_timestamp_ns}} 纳秒')
-"#, bin_file, bin_file);
-
-        let part2 = r#"        
-        # 计算数据大小
-        f.seek(0, 2)  # 移到文件末尾
-        file_size = f.tell()
-        f.seek(32)    # 跳过32字节头部
-        
-        data_size = file_size - 32
-        record_size = 8 + 4 * num_channels  # 20字节/记录
-        num_records = data_size // record_size
-        
-        print(f'预计记录数: {num_records}')
-        
-        # 批量读取数据
-        batch_size = 100000
-        timestamps = []
-        ch0_data = []
-        ch1_data = []
-        ch2_data = []
-        
-        for i in range(0, num_records, batch_size):
-            batch_count = min(batch_size, num_records - i)
-            
-            # 读取批量数据
-            batch_data = f.read(batch_count * record_size)
-            
-            # 解析数据
-            for j in range(batch_count):
-                offset = j * record_size
-                timestamp = struct.unpack('<Q', batch_data[offset:offset+8])[0]
-                ch0 = struct.unpack('<I', batch_data[offset+8:offset+12])[0]
-                ch1 = struct.unpack('<I', batch_data[offset+12:offset+16])[0]
-                ch2 = struct.unpack('<I', batch_data[offset+16:offset+20])[0]
-                
-                timestamps.append(timestamp)
-                ch0_data.append(ch0)
-                ch1_data.append(ch1)
-                ch2_data.append(ch2)
-            
-            if (i + batch_count) % 500000 == 0:
-                print(f'已读取: {i + batch_count} / {num_records} 样本')
-"#;
-
-        format!("{}{}", part1, part2)
-    }
-}
-
-impl CsvConverter {
-    fn generate_python_script_part2(&self) -> String {
-        r#"    
-    # 转换为numpy数组
-    timestamps = np.array(timestamps, dtype=np.uint64)
-    ch0_data = np.array(ch0_data, dtype=np.uint32)
-    ch1_data = np.array(ch1_data, dtype=np.uint32)
-    ch2_data = np.array(ch2_data, dtype=np.uint32)
-    
-    # 转换时间戳为秒
-    time_sec = timestamps.astype(np.float64) / 1e9
-    
-    # 创建数据字典
-    data = {
-        'timestamps_ns': timestamps,
-        'time_sec': time_sec,
-        'ch0': ch0_data,
-        'ch1': ch1_data,
-        'ch2': ch2_data,
-        'sample_rate': sample_rate,
-        'base_timestamp_ns': base_timestamp_ns
-    }
-    
-    print(f'数据加载完成: {len(ch0_data)} 样本')
-    print(f'时间范围: {time_sec[0]:.6f} - {time_sec[-1]:.6f} 秒')
-    
-    return data
-
-def plot_preview(data, max_points=1000):
-    """绘制数据预览"""
-    preview_count = min(max_points, len(data['time_sec']))
-    t = data['time_sec'][:preview_count]
-    
-    fig, axes = plt.subplots(3, 1, figsize=(12, 8))
-    fig.suptitle('ADC数据预览')
-    
-    axes[0].plot(t, data['ch0'][:preview_count])
-    axes[0].set_title('Channel 0')
-    axes[0].set_ylabel('ADC值')
-    axes[0].grid(True)
-    
-    axes[1].plot(t, data['ch1'][:preview_count])
-    axes[1].set_title('Channel 1')
-    axes[1].set_ylabel('ADC值')
-    axes[1].grid(True)
-    
-    axes[2].plot(t, data['ch2'][:preview_count])
-    axes[2].set_title('Channel 2')
-    axes[2].set_ylabel('ADC值')
-    axes[2].set_xlabel('时间 (秒)')
-    axes[2].grid(True)
-    
-    plt.tight_layout()
-    plt.show()
-"#.to_string()
-    }
-    
-    fn generate_python_script_part3(&self) -> String {
-        r#"
-def fft_analysis(data, channel='ch0', max_freq=None):
-    """频谱分析"""
-    signal = data[channel]
-    sample_rate = data['sample_rate']
-    
-    # 计算FFT
-    Y = np.fft.fft(signal)
-    freqs = np.fft.fftfreq(len(signal), 1/sample_rate)
-    
-    # 只取正频率部分
-    positive_freqs = freqs[:len(freqs)//2]
-    magnitude = np.abs(Y[:len(Y)//2])
-    
-    if max_freq:
-        mask = positive_freqs <= max_freq
-        positive_freqs = positive_freqs[mask]
-        magnitude = magnitude[mask]
-    
-    plt.figure(figsize=(12, 6))
-    plt.plot(positive_freqs, magnitude)
-    plt.title(f'{channel.upper()} 频谱分析')
-    plt.xlabel('频率 (Hz)')
-    plt.ylabel('幅度')
-    plt.grid(True)
-    plt.show()
-    
-    return positive_freqs, magnitude
-
-if __name__ == '__main__':
-    # 使用示例
-    print("加载ADC数据...")
-    data = load_adc_data()
-    
-    print("\\n绘制数据预览...")
-    plot_preview(data)
-    
-    print("\\n进行频谱分析...")
-    freqs, mag = fft_analysis(data, 'ch0', max_freq=50000)  # 分析到50kHz
-    
-    print("\\n数据访问示例:")
-    print("data['ch0']     - 通道0数据")
-    print("data['time_sec'] - 时间戳(秒)")
-    print("plot_preview(data) - 绘制预览")
-    print("fft_analysis(data, 'ch1') - 频谱分析")
-"#.to_string()
-    }
-}
-
+ 
 impl CsvConverter {
     fn generate_info_file(&self, bin_file: &str, include_gps: bool) -> String {
         format!(r#"AD7982 ADC数据文件信息
@@ -1703,6 +1371,7 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
+
 
 
 
