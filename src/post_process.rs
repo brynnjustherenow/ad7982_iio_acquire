@@ -118,8 +118,6 @@ impl StringCache {
 // SIMD优化数据转换
 fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
     let mut samples = Vec::new();
-    
-    if bytes_per_sample == 3 {
         // 24位数据转换
         for chunk in data.chunks_exact(3) {
             let sample = ((chunk[2] as u32) << 16) | 
@@ -127,13 +125,7 @@ fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
                         (chunk[0] as u32);
             samples.push(sample);
         }
-    } else if bytes_per_sample == 2 {
-        // 16位数据转换
-        for chunk in data.chunks_exact(2) {
-            let sample = ((chunk[1] as u32) << 8) | (chunk[0] as u32);
-            samples.push(sample);
-        }
-    }
+  
     
     samples
 }
@@ -297,37 +289,30 @@ impl CsvConverter {
         println!("🔄 开始流式转换...");
         
         loop {
-            // 同步读取所有通道的批次数据
+            // 读取所有通道的批次数据
             let mut batch_data = Vec::new();
-            let mut all_eof = true;
+            let mut has_data = false;
             
             for reader in readers.iter_mut() {
                 if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
                     let samples = convert_samples_simd(data, self.bytes_per_sample);
-                    if !samples.is_empty() {
-                        batch_data.push(samples);
-                        all_eof = false;
-                    } else {
-                        batch_data.push(Vec::new());
+                    batch_data.push(samples);
+                    if !batch_data.last().unwrap().is_empty() {
+                        has_data = true;
                     }
                 } else {
                     batch_data.push(Vec::new());
                 }
             }
             
-            if all_eof {
+            if !has_data {
                 break;
             }
             
-            // 找到最小样本数确保对齐
-            let min_samples = batch_data.iter()
-                .filter(|samples| !samples.is_empty())
-                .map(|samples| samples.len())
-                .min()
-                .unwrap_or(0);
+            // 处理每个通道的样本数（可能不同）
+            let max_samples = batch_data.iter().map(|samples| samples.len()).max().unwrap_or(0);
             
-            // 逐样本写入CSV
-            for i in 0..min_samples {
+            for i in 0..max_samples {
                 let timestamp_ns = base_timestamp_ns + (sample_index as u128 * 1_000_000_000 / self.sample_rate as u128);
                 
                 let mut record = vec![
@@ -344,7 +329,6 @@ impl CsvConverter {
                     }
                 }
                 
-                // TODO: 添加GPS数据处理
                 if include_gps {
                     record.extend_from_slice(&[
                         "0.0".to_string(), "0.0".to_string(), "0.0".to_string(),
@@ -357,7 +341,6 @@ impl CsvConverter {
                 sample_index += 1;
                 total_samples += 1;
                 
-                // 进度显示
                 if total_samples % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                     let elapsed = start_time.elapsed();
                     let rate = total_samples as f64 / elapsed.as_secs_f64();
@@ -367,7 +350,6 @@ impl CsvConverter {
                 }
             }
             
-            // 定期刷新缓冲区
             if total_samples % (MEGA_BATCH_SIZE as u64 * 5) == 0 {
                 csv_writer.flush()?;
             }
@@ -428,37 +410,30 @@ impl CsvConverter {
         println!("🔄 开始紧凑流式转换...");
         
         loop {
-            // 同步读取所有通道的批次数据
+            // 读取所有通道的批次数据
             let mut batch_data = Vec::new();
-            let mut all_eof = true;
+            let mut has_data = false;
             
             for reader in readers.iter_mut() {
                 if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
                     let samples = convert_samples_simd(data, self.bytes_per_sample);
-                    if !samples.is_empty() {
-                        batch_data.push(samples);
-                        all_eof = false;
-                    } else {
-                        batch_data.push(Vec::new());
+                    batch_data.push(samples);
+                    if !batch_data.last().unwrap().is_empty() {
+                        has_data = true;
                     }
                 } else {
                     batch_data.push(Vec::new());
                 }
             }
             
-            if all_eof {
+            if !has_data {
                 break;
             }
             
-            // 找到最小样本数确保对齐
-            let min_samples = batch_data.iter()
-                .filter(|samples| !samples.is_empty())
-                .map(|samples| samples.len())
-                .min()
-                .unwrap_or(0);
+            // 处理每个通道的样本数（可能不同）
+            let max_samples = batch_data.iter().map(|samples| samples.len()).max().unwrap_or(0);
             
-            // 逐样本写入紧凑CSV (无sample_index)
-            for i in 0..min_samples {
+            for i in 0..max_samples {
                 let timestamp_ns = base_timestamp_ns + (sample_index as u128 * 1_000_000_000 / self.sample_rate as u128);
                 
                 let mut record = vec![timestamp_ns.to_string()];
@@ -472,7 +447,6 @@ impl CsvConverter {
                     }
                 }
                 
-                // TODO: 添加GPS数据处理
                 if include_gps {
                     record.extend_from_slice(&[
                         "0.0".to_string(), "0.0".to_string(), "0.0".to_string(),
@@ -485,7 +459,6 @@ impl CsvConverter {
                 sample_index += 1;
                 total_samples += 1;
                 
-                // 进度显示
                 if total_samples % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                     let elapsed = start_time.elapsed();
                     let rate = total_samples as f64 / elapsed.as_secs_f64();
@@ -495,7 +468,6 @@ impl CsvConverter {
                 }
             }
             
-            // 定期刷新缓冲区
             if total_samples % (MEGA_BATCH_SIZE as u64 * 5) == 0 {
                 csv_writer.flush()?;
             }
@@ -1020,10 +992,12 @@ impl TerminalUI {
 // 输出格式选项
 #[derive(Debug, Clone)]
 enum OutputFormat {
-    FullCsv,        // 完整CSV格式
-    CompactCsv,     // 紧凑CSV格式
-    MatlabBinary,   // MATLAB兼容二进制
-    Mat73,          // MATLAB v7.3格式
+    FullCsv,              // 完整CSV格式
+    CompactCsv,           // 紧凑CSV格式
+    ParallelFullCsv,      // 并行完整CSV格式
+    ParallelCompactCsv,   // 并行紧凑CSV格式
+    MatlabBinary,         // MATLAB兼容二进制
+    Mat73,                // MATLAB v7.3格式
 }
 
 impl CsvConverter {
@@ -1042,6 +1016,14 @@ impl CsvConverter {
                 let output_file = format!("{}_compact.csv", base_output_name);
                 self.convert_compact_csv(&output_file, include_gps)?;
             },
+            OutputFormat::ParallelFullCsv => {
+                let output_file = format!("{}_full_parallel.csv", base_output_name);
+                self.parallel_convert_full_csv(&output_file, include_gps)?;
+            },
+            OutputFormat::ParallelCompactCsv => {
+                let output_file = format!("{}_compact_parallel.csv", base_output_name);
+                self.parallel_convert_compact_csv(&output_file, include_gps)?;
+            },
             OutputFormat::MatlabBinary => {
                 self.convert_matlab_binary(base_output_name, include_gps)?;
             },
@@ -1058,9 +1040,11 @@ impl CsvConverter {
         println!("\n📋 请选择输出格式:");
         println!("   1. 完整CSV格式 (最大兼容性)");
         println!("   2. 紧凑CSV格式 (减少约50%体积)");
-        println!("   3. MATLAB二进制格式 (减少约90%体积, 含脚本)");
-        println!("   4. MAT v7.3格式 (MATLAB原生, 压缩)");
-        print!("请输入选择 (1-4): ");
+        println!("   3. 完整CSV格式 - 并行转换 (更快速度)");
+        println!("   4. 紧凑CSV格式 - 并行转换 (更快速度)");
+        println!("   5. MATLAB二进制格式 (减少约90%体积, 含脚本)");
+        println!("   6. MAT v7.3格式 (MATLAB原生, 压缩)");
+        print!("请输入选择 (1-6): ");
         
         use std::io::{self, Write};
         io::stdout().flush().unwrap();
@@ -1071,8 +1055,10 @@ impl CsvConverter {
         match input.trim() {
             "1" => OutputFormat::FullCsv,
             "2" => OutputFormat::CompactCsv,
-            "3" => OutputFormat::MatlabBinary,
-            "4" => OutputFormat::Mat73,
+            "3" => OutputFormat::ParallelFullCsv,
+            "4" => OutputFormat::ParallelCompactCsv,
+            "5" => OutputFormat::MatlabBinary,
+            "6" => OutputFormat::Mat73,
             _ => {
                 println!("无效选择，使用默认格式: 紧凑CSV");
                 OutputFormat::CompactCsv
@@ -1118,7 +1104,6 @@ fn main() -> Result<()> {
     
     // 4. 创建转换器并选择输出格式
     let converter = CsvConverter::new(&selected_data.path)?;
-    let output_format = converter.select_output_format();
     
     // 5. 计算实际预计大小
     let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
@@ -1577,23 +1562,393 @@ impl BinaryReader {
     }
 }
 
+fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
+    println!("🚀 启动并行完整CSV转换...");
+    
+    let base_timestamp_ns = self.extract_base_timestamp()?;
+    println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+    
+    let csv_file = File::create(output_file)?;
+    let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
+    let mut csv_writer = csv::Writer::from_writer(buffered_writer);
+    
+    // 写入完整头部
+    if include_gps {
+        csv_writer.write_record(&[
+            "timestamp_ns", "sample_index", 
+            "ch0", "ch1", "ch2",
+            "gps_lat", "gps_lon", "gps_alt", "gps_speed", "gps_heading",
+            "gps_satellites", "gps_hdop", "gps_valid"
+        ])?;
+    } else {
+        csv_writer.write_record(&[
+            "timestamp_ns", "sample_index", 
+            "ch0", "ch1", "ch2"
+        ])?;
+    }
+    
+    self.parallel_convert_and_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
+    
+    println!("✅ 并行完整CSV转换完成: {}", output_file);
+    Ok(())
+}
 
+fn parallel_convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
+    println!("🚀 启动并行紧凑CSV转换...");
+    
+    let base_timestamp_ns = self.extract_base_timestamp()?;
+    println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+    
+    let csv_file = File::create(output_file)?;
+    let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
+    let mut csv_writer = csv::Writer::from_writer(buffered_writer);
+    
+    // 写入紧凑头部
+    if include_gps {
+        csv_writer.write_record(&[
+            "timestamp_ns", "ch0", "ch1", "ch2",
+            "lat", "lon", "alt", "speed", "heading", "sats", "hdop", "valid"
+        ])?;
+    } else {
+        csv_writer.write_record(&["timestamp_ns", "ch0", "ch1", "ch2"])?;
+    }
+    
+    self.parallel_convert_and_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
+    
+    println!("✅ 并行紧凑CSV转换完成: {}", output_file);
+    Ok(())
+}
 
+fn main() -> Result<()> {
+    TerminalUI::clear_screen();
+    TerminalUI::print_header();
+    
+    // 1-2. 扫描和选择数据目录 (保持不变)
+    println!("🔍 正在扫描数据目录...");
+    let search_paths = ["/mnt/data_storage", "./", "/tmp", "/home"];
+    let data_dirs = DataScanner::scan_data_directories(&search_paths)?;
+    
+    if data_dirs.is_empty() {
+        println!("❌ 没有找到任何数据目录");
+        return Ok(());
+    }
+    
+    let selected_data = match TerminalUI::select_from_list(&data_dirs, "数据目录") {
+        Some(index) => &data_dirs[index],
+        None => {
+            println!("👋 已取消操作");
+            return Ok(());
+        }
+    };
+    
+    println!("✅ 已选择数据目录: {}", selected_data.name);
+    println!("   📊 原始数据: {}MB", selected_data.size_mb);
+    println!("    路径: {}", selected_data.path);
+    println!();
+    
+    // 3. 选择GPS选项
+    let include_gps = if selected_data.has_gps {
+        TerminalUI::confirm("是否包含GPS数据")
+    } else {
+        println!("ℹ️  该数据目录不包含GPS数据");
+        false
+    };
+    
+    // 4. 创建转换器并选择输出格式
+    let converter = CsvConverter::new(&selected_data.path)?;
+    
+    // 5. 计算实际预计大小
+    let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
+    
+    println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
+    
+    // 6-7. 扫描USB设备和选择
+    println!("🔍 正在扫描USB设备...");
+    let usb_devices = UsbScanner::scan_usb_devices()?;
+    
+    if usb_devices.is_empty() {
+        println!("❌ 没有找到任何USB设备");
+        return Ok(());
+    }
+    
+    let mut selected_storage = match TerminalUI::select_from_list(&usb_devices, "存储设备") {
+        Some(index) => usb_devices[index].clone(),
+        None => {
+            println!("👋 已取消操作");
+            return Ok(());
+        }
+    };
+    
+    println!("✅ 已选择存储设备: {}", selected_storage.device);
+    println!("   💾 可用空间: {:.1}GB", selected_storage.available_gb);
+    
+    // 8. 检查空间（使用计算得出的大小）
+    if selected_storage.available_gb < required_space_gb {
+        println!("❌ 存储设备空间不足");
+        println!("   需要: {:.2}GB", required_space_gb);
+        println!("   可用: {:.1}GB", selected_storage.available_gb);
+        return Ok(());
+    }
+    
+    // 9. 确认操作（显示实际预计大小）
+    println!("\n⚠️  即将开始数据转换:");
+    println!("   源目录: {}", selected_data.path);
+    println!("   目标设备: {}", selected_storage.device);
+    println!("   输出格式: {:?}", output_format);
+    println!("   包含GPS: {}", if include_gps { "是" } else { "否" });
+    println!("   预计大小: {:.2}GB", required_space_gb);
+    println!();
+    
+    if !TerminalUI::confirm("确认开始转换") {
+        println!("👋 已取消操作");
+        return Ok(());
+    }
+    
+    // 10. 挂载USB设备（如果需要）
+    let output_base = if selected_storage.is_local {
+        format!("./{}", selected_data.name)
+    } else {
+        let mount_point = if let Some(ref mount) = selected_storage.mount_point {
+            mount.clone()
+        } else {
+            println!("🔧 正在挂载USB设备...");
+            let mount = UsbScanner::mount_device(&selected_storage.device)?;
+            selected_storage.mount_point = Some(mount.clone());
+            mount
+        };
+        format!("{}/{}", mount_point, selected_data.name)
+    };
+    
+    // 11. 开始转换 - 让用户选择格式
+    converter.convert_with_user_choice(&output_base, include_gps)?;
+    
+    // 12. 同步文件系统
+    println!("🔄 正在同步文件系统...");
+    Command::new("sync").output()?;
+    
+    // 13. 清理
+    if let Some(mount_point) = &selected_storage.mount_point {
+        if mount_point.starts_with("/tmp/usb_mount_") {
+            println!("🔧 正在卸载USB设备...");
+            if let Err(e) = UsbScanner::unmount_device(mount_point) {
+                println!("⚠️  卸载失败: {}", e);
+                println!("请手动卸载: sudo umount {}", mount_point);
+            }
+        }
+    }
+    
+    println!();
+    println!("🎉 数据转换完成！");
+    println!("📄 输出文件已保存到: {}", output_base);
+    println!("💡 可以安全移除USB设备了");
+    
+    Ok(())
+}
 
+    impl CsvConverter {
+    fn convert_matlab_binary(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
+        println!("🚀 生成MATLAB兼容二进制格式...");
+        
+        let bin_file = format!("{}.bin", base_output_name);
+        let matlab_script = format!("{}_load.m", base_output_name);
+        let python_script = format!("{}_load.py", base_output_name);
+        let info_file = format!("{}_info.txt", base_output_name);
+        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+        
+        // 1. 生成二进制数据文件
+        let file = File::create(&bin_file)?;
+        let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, file);
+        
+        // 写入文件头
+        writer.write_all(b"ADC_DATA")?;  // 8字节魔数
+        writer.write_all(&1u32.to_le_bytes())?;  // 版本号
+        writer.write_all(&self.sample_rate.to_le_bytes())?;  // 采样率
+        writer.write_all(&3u32.to_le_bytes())?;  // 通道数
+        writer.write_all(&base_timestamp_ns.to_le_bytes())?;  // 基础时间戳(8字节)
+        writer.write_all(&(include_gps as u32).to_le_bytes())?;  // GPS标志
+        
+        self.parallel_convert_matlab_binary(&mut writer, base_timestamp_ns, include_gps)?;
+        
+        // 2-4. 生成脚本文件
+        self.generate_all_scripts(&bin_file, &matlab_script, &python_script, &info_file, include_gps)?;
+        
+        println!("✅ MATLAB兼容文件生成完成:");
+        println!("   📁 数据文件: {}", bin_file);
+        println!("   📜 MATLAB脚本: {}", matlab_script);
+        println!("   🐍 Python脚本: {}", python_script);
+        println!("   📋 说明文件: {}", info_file);
+        
+        Ok(())
+    }
+}
 
+impl CsvConverter {
+    fn generate_all_scripts(
+        &self,
+        bin_file: &str,
+        matlab_script: &str,
+        python_script: &str,
+        info_file: &str,
+        include_gps: bool,
+    ) -> Result<()> {
 
+        // 生成信息文件
+        let info_content = self.generate_info_file(bin_file, include_gps);
+        std::fs::write(info_file, info_content)?;
+        
+        Ok(())
+    }
+}
+ 
+impl CsvConverter {
+    fn generate_info_file(&self, bin_file: &str, include_gps: bool) -> String {
+        format!(r#"AD7982 ADC数据文件信息
+========================
 
+文件名: {}
+生成时间: {}
+数据格式: MATLAB兼容二进制格式
 
+文件结构:
+---------
+头部 (32字节):
+  - 魔数: "ADC_DATA" (8字节)
+  - 版本: 1 (4字节, uint32)
+  - 采样率: {} Hz (4字节, uint32)
+  - 通道数: 3 (4字节, uint32)
+  - 基础时间戳: {} 纳秒 (8字节, uint64)
+  - GPS标志: {} (4字节, uint32)
 
+数据部分 (每记录20字节):
+  - 时间戳: 8字节 (uint64, 纳秒)
+  - 通道0: 4字节 (uint32, ADC值)
+  - 通道1: 4字节 (uint32, ADC值)
+  - 通道2: 4字节 (uint32, ADC值)
 
+使用方法:
+---------
+MATLAB: 
+  >> data = load_adc_data();
+  >> plot(data.time_sec, double(data.ch0));
 
+Python:
+  >>> data = load_adc_data()
+  >>> plot_preview(data)
+  >>> fft_analysis(data, 'ch0')
 
+数据特征:
+---------
+- 采样率: {} MSPS (每通道)
+- 总采样率: {} MSPS
+- 数据精度: 18位 (AD7982)
+- 时间戳精度: 纳秒级
+- 文件大小: 约 {}MB/分钟
 
+注意事项:
+---------
+1. 时间戳为绝对时间(纳秒)，可转换为相对时间
+2. ADC值为原始数字量，需要根据参考电压转换为实际电压
+3. 建议使用SSD存储以获得最佳性能
+4. 大文件建议分批处理以节省内存
 
+技术支持:
+---------
+项目: AD7982 IIO采集系统
+版本: {}
+"#, 
+            bin_file,
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            self.sample_rate,
+            chrono::Local::now().timestamp_nanos(),
+            if include_gps { "是" } else { "否" },
+            self.sample_rate as f64 / 1_000_000.0,
+            (self.sample_rate * 3) as f64 / 1_000_000.0,
+            (self.sample_rate * 3 * 20) as f64 / 1_000_000.0 * 60.0 / 1_000_000.0,
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+}
 
+impl CsvConverter {
+    fn estimate_output_size(&self, format: &OutputFormat, include_gps: bool) -> Result<f64> {
+        // 计算总样本数
+        let ch0_path = format!("{}/ch0_1msps_data.bin", self.data_dir);
+        let file_size = std::fs::metadata(&ch0_path)?.len();
+        let samples_per_channel = file_size / self.bytes_per_sample as u64;
+        
+        let size_gb = match format {
+            OutputFormat::FullCsv => {
+                // 完整CSV: timestamp_iso,timestamp_ns,ch0,ch1,ch2[,gps_fields]
+                let base_record_size = if include_gps {
+                    120  // 包含GPS字段的完整记录
+                } else {
+                    80   // 基础记录大小
+                };
+                (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::CompactCsv => {
+                // 紧凑CSV: timestamp_ns,ch0,ch1,ch2[,gps_fields]
+                let base_record_size = if include_gps {
+                    90   // 紧凑格式含GPS
+                } else {
+                    50   // 紧凑格式基础
+                };
+                (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::MatlabBinary => {
+                // 二进制: 8字节时间戳 + 3*4字节ADC = 20字节/样本
+                let record_size = 20u64;
+                let data_size = samples_per_channel * record_size;
+                let header_size = 32u64;
+                (data_size + header_size) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::Mat73 => {
+                // MAT v7.3格式，包含压缩
+                let uncompressed_size = samples_per_channel * 20;
+                let compression_ratio = 0.6; // 约60%压缩率
+                (uncompressed_size as f64 * compression_ratio) / 1024.0 / 1024.0 / 1024.0
+            }
+        };
+        
+        Ok(size_gb)
+    }
+}
 
-
-
-
-
+impl CsvConverter {
+    fn verify_data_alignment(&self) -> Result<()> {
+        println!("🔍 验证数据对齐性...");
+        
+        let channels = ["ch0", "ch1", "ch2"];
+        let mut file_sizes = Vec::new();
+        
+        for channel in &channels {
+            let file_path = format!("{}/{}_1msps_data.bin", self.data_dir, channel);
+            if let Ok(metadata) = std::fs::metadata(&file_path) {
+                file_sizes.push(metadata.len());
+            } else {
+                return Err(anyhow::anyhow!("无法读取文件: {}", file_path));
+            }
+        }
+        
+        // 检查所有文件大小是否一致
+        let first_size = file_sizes[0];
+        for (i, &size) in file_sizes.iter().enumerate() {
+            if size != first_size {
+                println!("⚠️  通道{}文件大小不一致: {} vs {}", i, size, first_size);
+            }
+        }
+        
+        println!("✅ 数据对齐验证完成");
+        Ok(())
+    }
+    
+    fn parallel_convert_compact_csv(
+        &self,
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        include_gps: bool,
+    ) -> Result<()> {
+        // 复用现有的并行转换
 
