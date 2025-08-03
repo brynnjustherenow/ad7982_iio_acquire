@@ -4,12 +4,10 @@ use chrono::Local;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::{thread, time};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::fs::{OpenOptions, File};
 use std::io::{Write, Seek, SeekFrom, Read};
 use memmap2::MmapMut;
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
 use std::path::Path;
 use sysfs_gpio::{Direction, Pin};
 use rand::Rng; // 添加rand导入
@@ -682,13 +680,14 @@ struct DynamicMmapWriter {
 }
 
 impl DynamicMmapWriter {
-    fn new(channel_id: usize, filename: &str) -> Result<Self> {
+    fn new(channel_id: usize, filename: &str, data_dir: &str) -> Result<Self> {
+        let full_path = format!("{}/{}", data_dir, filename);
         let mut file = OpenOptions::new()
             .create(true)
             .read(true)
             .write(true)
             .truncate(true)
-            .open(filename)?;
+            .open(&full_path)?;
         
         // 初始分配
         file.seek(SeekFrom::Start(INITIAL_MMAP_SIZE as u64 - 1))?;
@@ -697,7 +696,8 @@ impl DynamicMmapWriter {
         
         let mmap = match unsafe { MmapMut::map_mut(&file) } {
             Ok(mmap) => {
-                println!("通道 {} 初始化mmap: {} MB", channel_id, INITIAL_MMAP_SIZE / 1024 / 1024);
+                println!("通道 {} 初始化mmap: {} MB -> {}", 
+                         channel_id, INITIAL_MMAP_SIZE / 1024 / 1024, full_path);
                 Some(mmap)
             }
             Err(e) => {
@@ -808,6 +808,7 @@ impl DynamicMmapWriter {
 fn high_performance_storage_thread(
     data_receiver: mpsc::Receiver<DataPacket>,
     stats: Arc<PerformanceStats>,
+    data_dir: String, // 新增参数
 ) -> Result<()> {
     let mut writers: std::collections::HashMap<usize, DynamicMmapWriter> = std::collections::HashMap::new();
     let mut fallback_buffers: std::collections::HashMap<usize, Vec<u8>> = std::collections::HashMap::new();
@@ -816,17 +817,18 @@ fn high_performance_storage_thread(
     for i in 0..CHANNELS.len() {
         let filename = format!("ch{}_1msps_data.bin", i);
         
-        match DynamicMmapWriter::new(i, &filename) {
+        match DynamicMmapWriter::new(i, &filename, &data_dir) {
             Ok(writer) => {
                 writers.insert(i, writer);
             }
             Err(e) => {
                 eprintln!("通道 {} 初始化失败，使用缓冲模式: {}", i, e);
+                let full_path = format!("{}/{}", data_dir, filename);
                 let file = OpenOptions::new()
                     .create(true)
                     .write(true)
                     .truncate(true)
-                    .open(&filename)?;
+                    .open(&full_path)?;
                 fallback_buffers.insert(i, Vec::with_capacity(600_000));
             }
         }
@@ -859,7 +861,7 @@ fn high_performance_storage_thread(
                 buffer.extend_from_slice(&data_bytes);
                 
                 if buffer.len() >= 300_000 {
-                    let filename = format!("ch{}_1msps_data.bin", channel_id);
+                    let filename = format!("{}/ch{}_1msps_data.bin", data_dir, channel_id);
                     let mut file = OpenOptions::new().append(true).open(&filename)?;
                     file.write_all(buffer)?;
                     let bytes = buffer.len();
@@ -891,7 +893,7 @@ fn high_performance_storage_thread(
         if last_flush.elapsed() > flush_interval {
             for (ch_id, buffer) in fallback_buffers.iter_mut() {
                 if !buffer.is_empty() {
-                    let filename = format!("ch{}_1msps_data.bin", ch_id);
+                    let filename = format!("{}/ch{}_1msps_data.bin", data_dir, ch_id);
                     let mut file = OpenOptions::new().append(true).open(&filename)?;
                     file.write_all(buffer)?;
                     file.flush()?;
@@ -914,7 +916,7 @@ fn high_performance_storage_thread(
     // 处理剩余缓冲区数据
     for (ch_id, buffer) in fallback_buffers.iter_mut() {
         if !buffer.is_empty() {
-            let filename = format!("ch{}_1msps_data.bin", ch_id);
+            let filename = format!("{}/ch{}_1msps_data.bin", data_dir, ch_id);
             let mut file = OpenOptions::new().append(true).open(&filename)?;
             file.write_all(buffer)?;
             file.flush()?;
@@ -923,7 +925,7 @@ fn high_performance_storage_thread(
         }
     }
     
-    println!("高性能存储线程退出");
+    println!("高性能存储线程退出，数据保存在: {}", data_dir);
     Ok(())
 }
 
@@ -1172,7 +1174,7 @@ impl GpsPacket {
 }
 
 // 真实GPS实现
-fn real_gps_acquisition(stats: Arc<PerformanceStats>) -> Result<()> {
+fn real_gps_acquisition(stats: Arc<PerformanceStats>, data_dir: String) -> Result<()> {
     use std::io::{BufRead, BufReader};
     use serialport::SerialPort;
     
@@ -1182,11 +1184,14 @@ fn real_gps_acquisition(stats: Arc<PerformanceStats>) -> Result<()> {
         .open()?;
     
     let mut reader = BufReader::new(port.try_clone()?);
+    let gps_file_path = format!("{}/gps_data.bin", data_dir);
     let mut gps_file = OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open("gps_data.bin")?;
+        .open(&gps_file_path)?;
+    
+    println!("📍 GPS数据将保存到: {}", gps_file_path);
     
     let mut sequence = 0u64;
     
@@ -1262,12 +1267,24 @@ fn parse_coordinate(coord_str: &str, direction: &str) -> Option<f64> {
 }
 
 // 性能监控线程（增强版）
-fn performance_monitor_thread(stats: Arc<PerformanceStats>) {
+fn performance_monitor_thread(stats: Arc<PerformanceStats>, data_dir: String) {
     let mut last_samples = 0u64;
     let mut last_time = Instant::now();
+    let mut disk_check_counter = 0;
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_secs(5));
+        
+        // 每分钟检查一次磁盘空间
+        disk_check_counter += 1;
+        if disk_check_counter >= 12 { // 5秒 * 12 = 60秒
+            if let Err(e) = check_disk_space(&data_dir) {
+                eprintln!("磁盘空间检查失败: {}", e);
+                SHOULD_STOP.store(true, Ordering::Relaxed);
+                break;
+            }
+            disk_check_counter = 0;
+        }
         
         let current_samples = stats.samples_collected.load(Ordering::Relaxed);
         let current_time = Instant::now();
@@ -1342,6 +1359,22 @@ fn main() -> Result<()> {
         println!("🔧 启动AD7982三通道1MSPS + GPS采集系统 (硬件模式)...");
     }
     
+    // 创建带时间戳的数据目录
+    let data_dir = create_timestamped_data_dir()?;
+    
+    // 在数据目录中创建元数据文件
+    let metadata_path = format!("{}/metadata.json", data_dir);
+    let metadata = serde_json::json!({
+        "start_time_ns": SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos(),
+        "start_time_iso": chrono::Local::now().to_rfc3339(),
+        "sample_rate": SAMPLES_PER_SECOND,
+        "channels": CHANNELS.len(),
+        "test_mode": test_mode,
+        "version": env!("CARGO_PKG_VERSION")
+    });
+    std::fs::write(&metadata_path, metadata.to_string())?;
+    println!("📋 元数据保存到: {}", metadata_path);
+    
     // 创建通道
     let (data_sender, data_receiver) = mpsc::channel();
     
@@ -1349,13 +1382,14 @@ fn main() -> Result<()> {
     
     // 启动GPS线程（采集+存储）
     let stats_clone = stats.clone();
+    let data_dir_clone = data_dir.clone();
     let _gps_handle = thread::spawn(move || {
         if test_mode {
-            if let Err(e) = test_utils::mock_gps_thread(stats_clone) {
+            if let Err(e) = test_utils::mock_gps_thread(stats_clone, data_dir_clone) {
                 eprintln!("GPS线程错误: {}", e);
             }
         } else {
-            if let Err(e) = real_gps_acquisition(stats_clone) {
+            if let Err(e) = real_gps_acquisition(stats_clone, data_dir_clone) {
                 eprintln!("GPS线程错误: {}", e);
             }
         }
@@ -1363,8 +1397,9 @@ fn main() -> Result<()> {
     
     // 启动ADC存储线程
     let stats_clone = stats.clone();
+    let data_dir_clone = data_dir.clone();
     let _storage_handle = thread::spawn(move || {
-        if let Err(e) = high_performance_storage_thread(data_receiver, stats_clone) {
+        if let Err(e) = high_performance_storage_thread(data_receiver, stats_clone, data_dir_clone) {
             eprintln!("ADC存储线程错误: {}", e);
         }
     });
@@ -1395,10 +1430,11 @@ fn main() -> Result<()> {
     if test_mode {
         println!("🚀 模拟采集已启动，按Ctrl+C停止...");
         println!("📊 将生成以下测试文件:");
-        println!("   - ch0_1msps_data.bin (1kHz正弦波)");
-        println!("   - ch1_1msps_data.bin (5kHz正弦波)");
-        println!("   - ch2_1msps_data.bin (10kHz正弦波)");
-        println!("   - gps_data.bin (北京移动轨迹)");
+        println!("   - {}/ch0_1msps_data.bin (1kHz正弦波)", data_dir);
+        println!("   - {}/ch1_1msps_data.bin (5kHz正弦波)", data_dir);
+        println!("   - {}/ch2_1msps_data.bin (10kHz正弦波)", data_dir);
+        println!("   - {}/gps_data.bin (北京移动轨迹)", data_dir);
+        println!("   - {}/metadata.json (采集元数据)", data_dir);
     } else {
         // 真实硬件模式的PWM配置
         let pwm_controller = PWMController::new(SAMPLES_PER_SECOND);
@@ -1408,7 +1444,7 @@ fn main() -> Result<()> {
     }
     
     // 性能监控循环
-    performance_monitor_thread(stats);
+    performance_monitor_thread(stats, data_dir);
     
     println!("系统已安全退出");
     Ok(())
@@ -1440,4 +1476,63 @@ impl PerformanceStats {
         println!("  采集错误: {}", self.acquisition_errors.load(Ordering::Relaxed));
         println!("  GPS包数: {}", self.gps_packets.load(Ordering::Relaxed));
     }
+}
+
+// 生成带纳秒时间戳的数据目录
+fn create_timestamped_data_dir() -> Result<String> {
+    let timestamp_ns = SystemTime::now()
+        .duration_since(UNIX_EPOCH)?
+        .as_nanos();
+    
+    // 使用挂载的外部硬盘
+    let base_dir = "/mnt/data_storage";
+    let data_dir = format!("{}/data_{}", base_dir, timestamp_ns);
+    
+    // 检查挂载点是否可用 
+    if !std::path::Path::new(base_dir).exists() {
+        return Err(anyhow::anyhow!("外部硬盘未挂载到 {}", base_dir));
+    }
+    
+    std::fs::create_dir_all(&data_dir)?;
+    
+    println!("📁 创建数据目录: {}", data_dir);
+    
+    // 检查可用空间
+    if let Ok(output) = std::process::Command::new("df")
+        .arg("-h")
+        .arg(base_dir)
+        .output() {
+        let output_str = String::from_utf8_lossy(&output.stdout);
+        println!("💾 硬盘空间状态:\n{}", output_str);
+    }
+    
+    Ok(data_dir)
+}
+
+// 添加磁盘空间检查函数
+fn check_disk_space(data_dir: &str) -> Result<()> {
+    let output = std::process::Command::new("df")
+        .arg("--output=avail")
+        .arg(data_dir)
+        .output()?;
+    
+    let output_str = String::from_utf8_lossy(&output.stdout);
+    let lines: Vec<&str> = output_str.trim().split('\n').collect();
+    
+    if lines.len() >= 2 {
+        if let Ok(available_kb) = lines[1].trim().parse::<u64>() {
+            let available_gb = available_kb / 1024 / 1024;
+            
+            if available_gb < 10 {
+                eprintln!("⚠️  警告：磁盘空间不足 {} GB", available_gb);
+                if available_gb < 1 {
+                    return Err(anyhow::anyhow!("磁盘空间严重不足，停止采集"));
+                }
+            } else {
+                println!("💾 可用空间: {} GB", available_gb);
+            }
+        }
+    }
+    
+    Ok(())
 }

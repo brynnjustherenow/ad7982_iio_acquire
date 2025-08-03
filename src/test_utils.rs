@@ -178,7 +178,7 @@ pub fn mock_adc_acquisition_thread(
         (batch_size as u64 * 1_000_000_000) / SAMPLES_PER_SECOND as u64
     );
     
-    let mut next_batch_time = std::time::Instant::now()+batch_interval;
+    let mut next_batch_time = std::time::Instant::now();
     let mut rng = rand::thread_rng();
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
@@ -226,7 +226,7 @@ pub fn mock_adc_acquisition_thread(
 }
 
 // 测试模式下的GPS线程
-pub fn mock_gps_thread(stats: Arc<PerformanceStats>) -> Result<()> {
+pub fn mock_gps_thread(stats: Arc<PerformanceStats>,data_dir:String) -> Result<()> {
     println!("启动GPS采集+存储线程 (测试模式)...");
     
     let mut generator = MockGpsGenerator::new();
@@ -337,7 +337,7 @@ pub mod test_helpers {
         // 启动GPS线程
         let stats_clone = stats.clone();
         std::thread::spawn(move || {
-            if let Err(e) = mock_gps_thread(stats_clone) {
+            if let Err(e) = mock_gps_thread(stats_clone,"test_data_dir") {
                 eprintln!("测试GPS线程错误: {}", e);
             }
         });
