@@ -1195,15 +1195,7 @@ impl CsvConverter {
                 };
                 (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
             },
-            OutputFormat::CompactCsv | OutputFormat::ParallelCompactCsv => {
-                // 紧凑CSV: timestamp_ns,ch0,ch1,ch2[,gps_fields]
-                let base_record_size = if include_gps {
-                    90   // 紧凑格式含GPS
-                } else {
-                    50   // 紧凑格式基础
-                };
-                (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
-            },
+    
             OutputFormat::MatlabBinary => {
                 // 二进制: 8字节时间戳 + 3*4字节ADC = 20字节/样本
                 let record_size = 20u64;
