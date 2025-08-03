@@ -226,18 +226,21 @@ pub fn mock_adc_acquisition_thread(
 }
 
 // 测试模式下的GPS线程
-pub fn mock_gps_thread(stats: Arc<PerformanceStats>,data_dir:String) -> Result<()> {
+pub fn mock_gps_thread(stats: Arc<PerformanceStats>, data_dir: String) -> Result<()> {
     println!("启动GPS采集+存储线程 (测试模式)...");
     
     let mut generator = MockGpsGenerator::new();
     let gps_interval = Duration::from_millis(1000); // 1Hz
     
-    // 创建GPS文件
+    // 修复：使用正确的data_dir路径
+    let gps_file_path = format!("{}/gps_data.bin", data_dir);
     let mut gps_file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(true)
-        .open("gps_data.bin")?;
+        .open(&gps_file_path)?;
+    
+    println!("📍 GPS数据将保存到: {}", gps_file_path);
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
         let gps_data = generator.next_gps_data();

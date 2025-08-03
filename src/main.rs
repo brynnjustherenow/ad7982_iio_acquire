@@ -1176,14 +1176,21 @@ impl GpsPacket {
 // 真实GPS实现
 fn real_gps_acquisition(stats: Arc<PerformanceStats>, data_dir: String) -> Result<()> {
     use std::io::{BufRead, BufReader};
-    use serialport::SerialPort;
     
-    // 打开串口GPS设备 (根据实际设备调整)
+    println!("📍 启动真实GPS采集线程...");
+    
+    // 尝试打开串口GPS设备
     let mut port = serialport::new("/dev/ttyUSB0", 9600)
         .timeout(Duration::from_millis(1000))
-        .open()?;
+        .open()
+        .map_err(|e| {
+            println!("❌ 无法打开GPS串口设备: {}", e);
+            println!("ℹ️  GPS采集已跳过，仅采集ADC数据");
+            e
+        })?;
     
-    let mut reader = BufReader::new(port.try_clone()?);
+    println!("✅ 串口GPS设备已连接: /dev/ttyUSB0");
+    
     let gps_file_path = format!("{}/gps_data.bin", data_dir);
     let mut gps_file = OpenOptions::new()
         .create(true)
@@ -1193,6 +1200,7 @@ fn real_gps_acquisition(stats: Arc<PerformanceStats>, data_dir: String) -> Resul
     
     println!("📍 GPS数据将保存到: {}", gps_file_path);
     
+    let mut reader = BufReader::new(port.try_clone()?);
     let mut sequence = 0u64;
     
     while !SHOULD_STOP.load(Ordering::Relaxed) {
@@ -1206,12 +1214,15 @@ fn real_gps_acquisition(stats: Arc<PerformanceStats>, data_dir: String) -> Resul
                     sequence += 1;
                 }
             }
-            Err(_) => {
+            Err(e) => {
+                eprintln!("GPS读取错误: {}", e);
                 std::thread::sleep(Duration::from_millis(100));
             }
         }
     }
     
+    gps_file.flush()?;
+    println!("GPS线程退出");
     Ok(())
 }
 
@@ -1389,8 +1400,10 @@ fn main() -> Result<()> {
                 eprintln!("GPS线程错误: {}", e);
             }
         } else {
+            // 真实模式下，如果GPS失败就不生成GPS文件
             if let Err(e) = real_gps_acquisition(stats_clone, data_dir_clone) {
-                eprintln!("GPS线程错误: {}", e);
+                println!("ℹ️  GPS采集失败，继续进行ADC采集: {}", e);
+                // 不做任何处理，让程序继续运行
             }
         }
     });
