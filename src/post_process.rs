@@ -333,6 +333,7 @@ impl UsbScanner {
                 size_gb,
                 available_gb,
                 filesystem,
+                is_local:false
             }))
         } else {
             Ok(None)

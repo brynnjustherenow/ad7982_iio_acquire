@@ -337,7 +337,7 @@ pub mod test_helpers {
         // 启动GPS线程
         let stats_clone = stats.clone();
         std::thread::spawn(move || {
-            if let Err(e) = mock_gps_thread(stats_clone,"test_data_dir") {
+            if let Err(e) = mock_gps_thread(stats_clone,"test_data_dir".to_string()) {
                 eprintln!("测试GPS线程错误: {}", e);
             }
         });
