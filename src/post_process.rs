@@ -574,22 +574,22 @@ impl CsvConverter {
     
     fn parallel_convert_and_write(
         &self,
-        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        output_file: &str,  // 改为接收文件路径
         include_gps: bool,
     ) -> Result<()> {
         let (chunk_sender, chunk_receiver) = mpsc::channel::<Vec<DataChunk>>();
         let (csv_sender, csv_receiver) = mpsc::channel::<Vec<(u64, [u32; 3])>>();
         let base_timestamp_ns = self.extract_base_timestamp()?;
-        
+              
+        // 直接创建输出文件
+        let csv_file = File::create(output_file)?;
+        let mut fast_writer = BufWriter::with_capacity(32 * 1024 * 1024, csv_file);
         // 启动并行读取线程
         let readers_handle = self.spawn_parallel_readers(chunk_sender)?;
         
         // 启动数据合并线程
         let merger_handle = self.spawn_data_merger(chunk_receiver, csv_sender)?;
-        
-        // 获取底层的BufWriter，绕过CSV库
-        let csv_file = File::create("temp_fast_output.csv")?;
-        let mut fast_writer = BufWriter::with_capacity(32 * 1024 * 1024, csv_file); // 32MB缓冲
+   
         
         // 写入头部
         if include_gps {
