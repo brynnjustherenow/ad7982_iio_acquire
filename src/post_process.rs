@@ -649,20 +649,35 @@ impl CsvConverter {
             return Ok(Vec::new());
         }
         
+        // 找到最大样本数，确保所有通道对齐
+        let max_samples = chunks.iter()
+            .map(|c| c.samples.len())
+            .max()
+            .unwrap_or(0);
         
-        let mut merged = Vec::new();
+        if max_samples == 0 {
+            return Ok(Vec::new());
+        }
         
-        for i in 0..chunks.len() {
+        let mut merged = Vec::with_capacity(max_samples);
+        
+        for i in 0..max_samples {
             let mut sample_set = [0u32; 3]; // 3个通道的固定数组
+            let mut valid_channels = 0;
             
             for chunk in &chunks {
-                if i < chunk.samples.len() && chunk.channel_id < 3 {
+                if chunk.channel_id < 3 && i < chunk.samples.len() {
                     sample_set[chunk.channel_id] = chunk.samples[i];
+                    valid_channels += 1;
                 }
             }
             
-            // 使用样本索引作为第一个元素
-            merged.push((i as u64, sample_set));
+            // 只有当至少有一个通道有数据时才添加样本
+            if valid_channels > 0 {
+                // 使用全局样本索引
+                let global_index = chunks[0].start_sample + i as u64;
+                merged.push((global_index, sample_set));
+            }
         }
         
         Ok(merged)
@@ -1578,6 +1593,7 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
 
 
 
