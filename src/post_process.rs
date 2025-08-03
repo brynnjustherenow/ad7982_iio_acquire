@@ -246,14 +246,14 @@ impl CsvConverter {
         // 写入正确的头部
         if include_gps {
             csv_writer.write_record(&[
-                "timestamp_ns", "sample_index", 
+                "timestamp_ns", 
                 "ch0", "ch1", "ch2",
                 "gps_lat", "gps_lon", "gps_alt", "gps_speed", "gps_heading",
                 "gps_satellites", "gps_hdop", "gps_valid"
             ])?;
         } else {
             csv_writer.write_record(&[
-                "timestamp_ns", "sample_index", 
+                "timestamp_ns", 
                 "ch0", "ch1", "ch2"
             ])?;
         }
@@ -317,7 +317,6 @@ impl CsvConverter {
                 
                 let mut record = vec![
                     timestamp_ns.to_string(),
-                    sample_index.to_string(),
                 ];
                 
                 // 添加3个通道数据
@@ -652,12 +651,6 @@ impl CsvConverter {
             return Ok(Vec::new());
         }
         
-        // 找到最小样本数以保持对齐
-        let min_samples = chunks.iter()
-            .filter(|c| !c.samples.is_empty())
-            .map(|c| c.samples.len())
-            .min()
-            .unwrap_or(0);
         
         let mut merged = Vec::new();
         
@@ -992,9 +985,7 @@ impl TerminalUI {
 #[derive(Debug, Clone)]
 enum OutputFormat {
     FullCsv,              // 完整CSV格式
-    CompactCsv,           // 紧凑CSV格式
     ParallelFullCsv,      // 并行完整CSV格式
-    ParallelCompactCsv,   // 并行紧凑CSV格式
     MatlabBinary,         // MATLAB兼容二进制
     Mat73,                // MATLAB v7.3格式
 }
@@ -1037,12 +1028,10 @@ impl CsvConverter {
     fn select_output_format(&self) -> OutputFormat {
         println!("\n📋 请选择输出格式:");
         println!("   1. 完整CSV格式 (最大兼容性)");
-        println!("   2. 紧凑CSV格式 (减少约50%体积)");
-        println!("   3. 完整CSV格式 - 并行转换 (更快速度)");
-        println!("   4. 紧凑CSV格式 - 并行转换 (更快速度)");
-        println!("   5. MATLAB二进制格式 (减少约90%体积, 含脚本)");
-        println!("   6. MAT v7.3格式 (MATLAB原生, 压缩)");
-        print!("请输入选择 (1-6): ");
+        println!("   2. 完整CSV格式 - 并行转换 (更快速度)");
+        println!("   3. MATLAB二进制格式 (减少约90%体积, 含脚本)");
+        println!("   4. MAT v7.3格式 (MATLAB原生, 压缩)");
+        print!("请输入选择 (1-4): ");
         
         use std::io::{self, Write};
         io::stdout().flush().unwrap();
@@ -1052,14 +1041,12 @@ impl CsvConverter {
         
         match input.trim() {
             "1" => OutputFormat::FullCsv,
-            "2" => OutputFormat::CompactCsv,
-            "3" => OutputFormat::ParallelFullCsv,
-            "4" => OutputFormat::ParallelCompactCsv,
-            "5" => OutputFormat::MatlabBinary,
-            "6" => OutputFormat::Mat73,
+            "2" => OutputFormat::ParallelFullCsv,
+            "3" => OutputFormat::MatlabBinary,
+            "4" => OutputFormat::Mat73,
             _ => {
-                println!("无效选择，使用默认格式: 紧凑CSV");
-                OutputFormat::CompactCsv
+                println!("无效选择，使用默认格式: 完整CSV");
+                OutputFormat::FullCsv
             }
         }
     }
@@ -1536,14 +1523,14 @@ fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Res
     // 写入完整头部
     if include_gps {
         csv_writer.write_record(&[
-            "timestamp_ns", "sample_index", 
+            "timestamp_ns",  
             "ch0", "ch1", "ch2",
             "gps_lat", "gps_lon", "gps_alt", "gps_speed", "gps_heading",
             "gps_satellites", "gps_hdop", "gps_valid"
         ])?;
     } else {
         csv_writer.write_record(&[
-            "timestamp_ns", "sample_index", 
+            "timestamp_ns",
             "ch0", "ch1", "ch2"
         ])?;
     }
@@ -1680,4 +1667,6 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
+
 
