@@ -110,12 +110,8 @@ struct DataDirectory {
 
 impl std::fmt::Display for DataDirectory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let datetime = chrono::DateTime::from_timestamp_nanos(self.timestamp as i64)
-            .unwrap_or_else(|| chrono::Utc::now())
-            .format("%Y-%m-%d %H:%M:%S");
-        
-        write!(f, "{} | {}MB→{}MB | {} 通道 | GPS:{}", 
-               datetime, self.size_mb, self.estimated_csv_size_mb, 
+        write!(f, "时间戳:{} | {}MB→{}MB | {} 通道 | GPS:{}", 
+               self.timestamp, self.size_mb, self.estimated_csv_size_mb, 
                self.channels.len(), if self.has_gps { "✓" } else { "✗" })
     }
 }
@@ -578,6 +574,7 @@ impl StreamingCsvConverter {
         
         // 计算每个文件的实际数据大小
         let adc_files = [
+            
             format!("{}/ch0_1msps_data.bin", self.data_dir),
             format!("{}/ch1_1msps_data.bin", self.data_dir),
             format!("{}/ch2_1msps_data.bin", self.data_dir),
@@ -1246,6 +1243,7 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
 
 
 
