@@ -1,5 +1,5 @@
-use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write, SeekFrom, stdout};
+use std::fs::File;
+use std::io::{BufWriter, Write, SeekFrom, stdout, Read, Seek};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 use anyhow::Result;
@@ -7,13 +7,42 @@ use memmap2::MmapOptions;
 use csv;
 use std::collections::HashMap;
 use rayon::prelude::*;
-use std::sync::mpsc;
-use std::thread;
-
-// 从main.rs导入GpsData结构
-use crate::{GpsData};
 
 const MEGA_BATCH_SIZE: usize = 1_000_000;
+
+// GPS数据结构定义
+#[derive(Debug, Clone)]
+pub struct GpsData {
+    pub timestamp_ns: u128,
+    pub gps_time: f64,
+    pub latitude: f64,
+    pub longitude: f64,
+    pub altitude: f64,
+    pub speed: f64,
+    pub heading: f64,
+    pub satellites: u8,
+    pub hdop: f32,
+    pub fix_quality: u8,
+    pub valid: u8,
+}
+
+impl GpsData {
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(71);
+        bytes.extend_from_slice(&self.timestamp_ns.to_le_bytes());
+        bytes.extend_from_slice(&self.gps_time.to_le_bytes());
+        bytes.extend_from_slice(&self.latitude.to_le_bytes());
+        bytes.extend_from_slice(&self.longitude.to_le_bytes());
+        bytes.extend_from_slice(&self.altitude.to_le_bytes());
+        bytes.extend_from_slice(&self.speed.to_le_bytes());
+        bytes.extend_from_slice(&self.heading.to_le_bytes());
+        bytes.push(self.satellites);
+        bytes.extend_from_slice(&self.hdop.to_le_bytes());
+        bytes.push(self.fix_quality);
+        bytes.push(self.valid);
+        bytes
+    }
+}
 
 // 字符串缓存，避免重复格式化
 struct StringCache {
@@ -212,8 +241,8 @@ impl CsvConverter {
 
     pub fn convert_matlab_binary(&self, output_file: &str, include_gps: bool) -> Result<()> {
         let bin_file = format!("{}.bin", output_file.trim_end_matches(".bin"));
-        let mut file = File::create(&bin_file)?;
-        let mut writer = BufWriter::new(&mut file);
+        let file = File::create(&bin_file)?;
+        let mut writer = BufWriter::new(file);
         
         // 写入文件头
         let base_timestamp_ns = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
@@ -462,38 +491,6 @@ Python:
     }
 }
 
-// 二进制文件读取器（内存映射）
-struct BinaryReader {
-    mmap: memmap2::Mmap,
-    position: usize,
-    bytes_per_sample: usize,
-}
-
-impl BinaryReader {
-    fn new(mmap: memmap2::Mmap, bytes_per_sample: usize) -> Self {
-        Self {
-            mmap,
-            position: 0,
-            bytes_per_sample,
-        }
-    }
-    
-    fn read_batch(&mut self, count: usize) -> Option<&[u8]> {
-        let bytes_needed = count * self.bytes_per_sample;
-        if self.position + bytes_needed <= self.mmap.len() {
-            let data = &self.mmap[self.position..self.position + bytes_needed];
-            self.position += bytes_needed;
-            Some(data)
-        } else {
-            None
-        }
-    }
-    
-    fn remaining_samples(&self) -> usize {
-        (self.mmap.len() - self.position) / self.bytes_per_sample
-    }
-}
-
 // GPS缓存结构
 struct GpsCache {
     data: Vec<GpsData>,
@@ -529,7 +526,6 @@ impl GpsCache {
         let gps_record_size = 71; // GpsData的字节大小
         let mut buffer = vec![0u8; self.cache_size * gps_record_size];
         
-        use std::io::{Read, Seek};
         self.file.seek(SeekFrom::Start(self.current_file_offset))?;
         let bytes_read = self.file.read(&mut buffer)?;
         
@@ -672,34 +668,30 @@ impl GpsCache {
     }
 }
 
-// 数据块结构
-struct DataChunk {
-    channel_id: usize,
-    start_sample: u64,
-    samples: Vec<u32>,
-}
-
-// SIMD优化的样本转换函数
-fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
-    let sample_count = data.len() / bytes_per_sample;
-    let mut samples = Vec::with_capacity(sample_count);
+// 主函数 - 用于独立运行后处理
+fn main() -> Result<()> {
+    println!("AD7982 数据后处理工具");
     
-    for i in 0..sample_count {
-        let offset = i * bytes_per_sample;
-        let sample = match bytes_per_sample {
-            2 => {
-                u16::from_le_bytes([data[offset], data[offset + 1]]) as u32
-            }
-            3 => {
-                (data[offset] as u32) |
-                ((data[offset + 1] as u32) << 8) |
-                ((data[offset + 2] as u32) << 16)
-            }
-            _ => 0,
-        };
-        samples.push(sample);
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        println!("使用方法: {} <数据目录> <输出文件> [--include-gps]", args[0]);
+        return Ok(());
     }
     
-    samples
+    let data_dir = &args[1];
+    let output_file = &args[2];
+    let include_gps = args.len() > 3 && args[3] == "--include-gps";
+    
+    let converter = CsvConverter::new(data_dir.to_string(), 1_000_000, 3);
+    
+    if output_file.ends_with(".csv") {
+        converter.convert_to_csv(output_file, include_gps)?;
+    } else if output_file.ends_with(".bin") {
+        converter.convert_matlab_binary(output_file, include_gps)?;
+    } else {
+        println!("不支持的输出格式，请使用 .csv 或 .bin 扩展名");
+    }
+    
+    Ok(())
 }
 
