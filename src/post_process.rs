@@ -67,8 +67,8 @@ impl CsvConverter {
         csv_writer.write_record(&headers)?;
         
         // 计算基准时间戳
-        let base_timestamp_ns = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
+        let base_timestamp_ns = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         
@@ -90,7 +90,7 @@ impl CsvConverter {
         let mut gps_cache = if include_gps {
             let gps_file_path = format!("{}/gps_data.bin", self.data_dir);
             if Path::new(&gps_file_path).exists() {
-                let mut cache = GpsCache::new(&gps_file_path, 10000)?; // 缓存10K条GPS记录
+                let mut cache = GpsCache::new(&gps_file_path, 10000)?;
                 cache.load_next_batch()?;
                 Some(cache)
             } else {
@@ -110,7 +110,6 @@ impl CsvConverter {
             mmaps.push(mmap);
         }
         
-        let mut string_cache = StringCache::new();
         let mut total_samples = 0u64;
         let start_time = std::time::Instant::now();
         
@@ -121,104 +120,70 @@ impl CsvConverter {
             .unwrap_or(0);
         
         let samples_per_file = min_file_size / self.bytes_per_sample;
-        println!("📊 每个文件样本数: {}", samples_per_file);
         
         // 批量处理
         let batch_size = 50_000;
-        let mut batch_records = Vec::with_capacity(batch_size);
         
-        for sample_index in 0..samples_per_file {
-            let timestamp_ns = base_timestamp_ns + sample_index as u128;
+        for batch_start in (0..samples_per_file).step_by(batch_size) {
+            let batch_end = std::cmp::min(batch_start + batch_size, samples_per_file);
             
-            // 直接从内存映射读取所有通道数据
-            let mut samples = [0u32; 3];
-            for (channel_id, mmap) in mmaps.iter().enumerate() {
-                let offset = sample_index * self.bytes_per_sample;
-                if offset + self.bytes_per_sample <= mmap.len() {
-                    let sample_bytes = &mmap[offset..offset + self.bytes_per_sample];
-                    samples[channel_id] = match self.bytes_per_sample {
-                        2 => u16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as u32,
-                        3 => {
-                            (sample_bytes[0] as u32) |
-                            ((sample_bytes[1] as u32) << 8) |
-                            ((sample_bytes[2] as u32) << 16)
-                        }
-                        _ => 0,
-                    };
+            for sample_idx in batch_start..batch_end {
+                let mut samples = [0u32; 3];
+                
+                // 读取所有通道的样本
+                for (channel_id, mmap) in mmaps.iter().enumerate() {
+                    let offset = sample_idx * self.bytes_per_sample;
+                    if offset + self.bytes_per_sample <= mmap.len() {
+                        let sample_bytes = &mmap[offset..offset + self.bytes_per_sample];
+                        samples[channel_id] = match self.bytes_per_sample {
+                            2 => u16::from_le_bytes([sample_bytes[0], sample_bytes[1]]) as u32,
+                            3 => {
+                                (sample_bytes[0] as u32) |
+                                ((sample_bytes[1] as u32) << 8) |
+                                ((sample_bytes[2] as u32) << 16)
+                            }
+                            _ => 0,
+                        };
+                    }
                 }
-            }
-            
-            // 构建记录
-            let mut record = Vec::with_capacity(if include_gps { 13 } else { 5 });
-            record.push(timestamp_ns.to_string());
-            record.push(sample_index.to_string());
-            
-            // 添加通道数据
-            for &sample in &samples {
-                record.push(string_cache.get_or_format(sample).to_string());
-            }
-            
-            // GPS数据 - 使用缓存
-            if include_gps {
-                if let Some(ref mut cache) = gps_cache {
-                    if let Ok(Some(gps)) = cache.get_gps_for_timestamp(timestamp_ns) {
-                        record.extend_from_slice(&[
-                            format!("{:.8}", gps.latitude),
-                            format!("{:.8}", gps.longitude),
-                            format!("{:.2}", gps.altitude),
-                            format!("{:.2}", gps.speed),
-                            format!("{:.2}", gps.heading),
-                            gps.satellites.to_string(),
-                            format!("{:.2}", gps.hdop),
-                            gps.valid.to_string(),
+                
+                let timestamp_ns = base_timestamp_ns + (sample_idx as u128 * 1_000_000_000 / self.sample_rate as u128);
+                
+                let mut record = vec![timestamp_ns.to_string(), sample_idx.to_string()];
+                record.extend(samples.iter().map(|&s| s.to_string()));
+                
+                // 添加GPS数据（如果需要）
+                if let Some(ref mut gps_cache) = gps_cache {
+                    if let Some(gps_data) = gps_cache.get_gps_for_timestamp(timestamp_ns) {
+                        record.extend(vec![
+                            gps_data.latitude.to_string(),
+                            gps_data.longitude.to_string(),
+                            gps_data.altitude.to_string(),
+                            gps_data.speed.to_string(),
                         ]);
                     } else {
-                        // 没有GPS数据时填充空值
-                        record.extend_from_slice(&[
-                            "".to_string(), "".to_string(), "".to_string(),
-                            "".to_string(), "".to_string(), "".to_string(),
-                            "".to_string(), "".to_string()
-                        ]);
+                        record.extend(vec!["".to_string(); 4]);
                     }
-                } else {
-                    // GPS缓存未初始化，填充空值
-                    record.extend_from_slice(&[
-                        "".to_string(), "".to_string(), "".to_string(),
-                        "".to_string(), "".to_string(), "".to_string(),
-                        "".to_string(), "".to_string()
-                    ]);
                 }
+                
+                batch_records.push(record);
             }
             
-            batch_records.push(record);
-            
-            // 批量写入
-            if batch_records.len() >= batch_size {
-                for record in &batch_records {
-                    csv_writer.write_record(record)?;
-                }
-                batch_records.clear();
-                csv_writer.flush()?;
-                
-                total_samples += batch_size as u64;
-                
-                // 进度显示
-                if total_samples % 500_000 == 0 {
-                    let elapsed = start_time.elapsed();
-                    let rate = total_samples as f64 / elapsed.as_secs_f64();
-                    print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
-                           total_samples / 1_000_000, rate / 1000.0);
-                    stdout().flush().unwrap();
-                }
-            }
-        }
-        
-        // 写入剩余记录
-        if !batch_records.is_empty() {
+            // 写入批次记录
             for record in &batch_records {
                 csv_writer.write_record(record)?;
             }
-            total_samples += batch_records.len() as u64;
+            
+            total_samples += (batch_end - batch_start) as u64;
+            
+            // 进度显示
+            if total_samples % 100_000 == 0 {
+                let elapsed = start_time.elapsed();
+                let rate = total_samples as f64 / elapsed.as_secs_f64();
+                print!("\r🔄 已处理: {}K样本 | 速度: {:.0}K样本/秒", 
+                       total_samples / 1000, rate / 1000.0);
+                stdout().flush().unwrap();
+            }
         }
         
         csv_writer.flush()?;
@@ -1098,3 +1063,4 @@ impl CsvConverter {
         Ok(merged)
     }
 }
+
