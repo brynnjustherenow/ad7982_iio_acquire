@@ -735,8 +735,8 @@ impl TerminalUI {
     }
     
     fn print_header() {
-        println!("🚀 AD7982 数据转换工具 v2.0 (超高速版)");
-        println!("=" .repeat(50));
+        println!("🚀 AD7982 数据转换工具");
+        println!("{}", "=".repeat(50));
         println!();
     }
     
@@ -1371,6 +1371,8 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
+
+
 
 
 
