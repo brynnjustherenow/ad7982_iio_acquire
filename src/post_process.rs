@@ -1001,18 +1001,12 @@ impl CsvConverter {
                 let output_file = format!("{}_full.csv", base_output_name);
                 self.convert_to_csv(&output_file, include_gps)?;
             },
-            OutputFormat::CompactCsv => {
-                let output_file = format!("{}_compact.csv", base_output_name);
-                self.convert_compact_csv(&output_file, include_gps)?;
-            },
+ 
             OutputFormat::ParallelFullCsv => {
                 let output_file = format!("{}_full_parallel.csv", base_output_name);
                 self.parallel_convert_full_csv(&output_file, include_gps)?;
             },
-            OutputFormat::ParallelCompactCsv => {
-                let output_file = format!("{}_compact_parallel.csv", base_output_name);
-                self.parallel_convert_compact_csv(&output_file, include_gps)?;
-            },
+  
             OutputFormat::MatlabBinary => {
                 self.convert_matlab_binary(base_output_name, include_gps)?;
             },
