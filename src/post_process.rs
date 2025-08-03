@@ -441,6 +441,14 @@ const WRITE_BUFFER_SIZE: usize = 4 * 1024 * 1024; // 4MB写入缓冲区
 const CSV_FLUSH_INTERVAL: usize = 10_000;         // 每10K行刷新一次
 const PROGRESS_UPDATE_INTERVAL: usize = 100_000;  // 每100K样本更新进度
 
+// 添加GPS缓存配置常量
+const GPS_CACHE_SIZE: usize = 1000;  // 缓存1000条GPS记录（约16分钟的数据）
+const GPS_COVERAGE_NS: u128 = 1_000_000;  // 每条GPS覆盖1毫秒（1,000,000纳秒）
+
+// 添加批量处理配置
+const CSV_BATCH_SIZE: usize = 1000;  // 批量写入1000行
+const STRING_BUFFER_SIZE: usize = 64; // 字符串缓冲区大小
+
 // 流式CSV转换器 - 避免内存溢出
 struct StreamingCsvConverter {
     data_dir: String,
@@ -563,7 +571,16 @@ impl StreamingCsvConverter {
     }
     
     fn convert_to_csv_streaming(&self, output_file: &str, include_gps: bool) -> Result<()> {
-        println!("🚀 开始流式转换 (预估{}M样本)...", self.total_samples / 1_000_000);
+        println!("🚀 开始高性能流式转换 (预估{}M样本)...", self.total_samples / 1_000_000);
+        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        
+        // 从数据目录名提取基础时间戳（纳秒）
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        println!("📅 基础时间戳: {} ({})", base_timestamp_ns, 
+                 chrono::DateTime::from_timestamp_nanos(base_timestamp_ns as i64)
+                     .map(|dt| dt.format("%Y-%m-%d %H:%M:%S%.9f").to_string())
+                     .unwrap_or_else(|| "Invalid timestamp".to_string()));
         
         // 计算每个文件的实际数据大小
         let adc_files = [
@@ -609,6 +626,31 @@ impl StreamingCsvConverter {
             None
         };
         
+        // GPS时间管理 - 优化版本
+        let mut current_gps: Option<GpsData> = None;
+        let mut current_gps_end_time_ns = 0u128;
+        let mut gps_reader = if include_gps {
+            let gps_file = format!("{}/gps_data.bin", self.data_dir);
+            if Path::new(&gps_file).exists() {
+                println!("📍 初始化GPS缓存读取器...");
+                Some(GpsStreamReader::new(&gps_file)?)
+            } else {
+                println!("⚠️  GPS文件不存在");
+                None
+            }
+        } else {
+            None
+        };
+        
+        // 预加载第一条GPS数据
+        if let Some(ref mut gps_reader) = gps_reader {
+            if let Ok(Some(first_gps)) = gps_reader.get_next_gps() {
+                current_gps = Some(first_gps);
+                current_gps_end_time_ns = base_timestamp_ns + GPS_COVERAGE_NS;
+                println!("📍 已加载第一条GPS数据");
+            }
+        }
+        
         // 创建带缓冲的CSV写入器
         let csv_file = File::create(output_file)?;
         let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
@@ -617,58 +659,108 @@ impl StreamingCsvConverter {
         // 写入CSV头部
         if include_gps {
             csv_writer.write_record(&[
-                "timestamp", "sample_index", 
+                "timestamp_ns", "sample_index", 
                 "channel_0", "channel_1", "channel_2",
                 "gps_lat", "gps_lon", "gps_alt", "gps_speed", "gps_heading",
                 "gps_satellites", "gps_hdop", "gps_valid"
             ])?;
         } else {
             csv_writer.write_record(&[
-                "timestamp", "sample_index", 
+                "timestamp_ns", "sample_index", 
                 "channel_0", "channel_1", "channel_2"
             ])?;
         }
         
-        let mut sample_index = 0u64;
-        let mut buffer = vec![0u8; self.bytes_per_sample];
-        let mut csv_row_count = 0usize;
-        let mut bytes_read_per_channel = vec![0u64; 3];
+        // 创建批量写入缓冲区
+        let mut csv_batch: Vec<Vec<String>> = Vec::with_capacity(CSV_BATCH_SIZE);
+        let mut string_buffer = String::with_capacity(STRING_BUFFER_SIZE);
         
-        println!("🔄 开始流式转换数据...");
+        // 预分配字符串向量
+        let record_size = if include_gps { 13 } else { 5 };
+        
         let start_time = std::time::Instant::now();
+        let mut sample_index = 0u64;
+        let mut gps_updates = 0u64;
+        
+        // 分支优化：根据是否包含GPS选择不同的处理路径
+        if include_gps {
+            self.convert_with_gps(
+                &mut adc_readers, &actual_data_sizes, &mut gps_reader,
+                &mut csv_writer, base_timestamp_ns, actual_total_samples,
+                &mut csv_batch, &mut string_buffer, record_size
+            )?;
+        } else {
+            self.convert_without_gps(
+                &mut adc_readers, &actual_data_sizes,
+                &mut csv_writer, base_timestamp_ns, actual_total_samples,
+                &mut csv_batch, &mut string_buffer
+            )?;
+        }
+        
+        Ok(())
+    }
+    
+    // 带GPS的高性能转换
+    fn convert_with_gps(
+        &self,
+        adc_readers: &mut Vec<BufReader<File>>,
+        actual_data_sizes: &[u64],
+        gps_reader: &mut Option<GpsStreamReader>,
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        actual_total_samples: u64,
+        csv_batch: &mut Vec<Vec<String>>,
+        string_buffer: &mut String,
+        record_size: usize,
+    ) -> Result<()> {
+        let mut current_gps: Option<GpsData> = None;
+        let mut current_gps_end_time_ns = 0u128;
+        let mut sample_index = 0u64;
+        let mut bytes_read_per_channel = vec![0u64; 3];
+        let mut gps_updates = 0u64;
+        
+        // 预加载第一条GPS
+        if let Some(ref mut reader) = gps_reader {
+            if let Ok(Some(first_gps)) = reader.get_next_gps() {
+                current_gps = Some(first_gps);
+                current_gps_end_time_ns = base_timestamp_ns + GPS_COVERAGE_NS;
+            }
+        }
+        
+        let start_time = std::time::Instant::now();
+        let mut buffer = vec![0u8; self.bytes_per_sample];
         
         loop {
-            let mut all_eof = true;
-            let mut samples = [0u32; 3];
+            let current_timestamp_ns = base_timestamp_ns + sample_index as u128;
             
-            // 逐样本读取ADC数据，检查是否超出实际数据范围
+            // GPS更新检查
+            if current_timestamp_ns >= current_gps_end_time_ns {
+                if let Some(ref mut reader) = gps_reader {
+                    if let Ok(Some(new_gps)) = reader.get_next_gps() {
+                        current_gps = Some(new_gps);
+                        current_gps_end_time_ns = current_timestamp_ns + GPS_COVERAGE_NS;
+                        gps_updates += 1;
+                    } else {
+                        current_gps_end_time_ns = u128::MAX;
+                    }
+                }
+            }
+            
+            // 批量读取ADC数据
+            let mut samples = [0u32; 3];
+            let mut all_eof = true;
+            
             for (i, reader) in adc_readers.iter_mut().enumerate() {
                 if bytes_read_per_channel[i] + self.bytes_per_sample as u64 <= actual_data_sizes[i] {
-                    match reader.read_exact(&mut buffer) {
-                        Ok(_) => {
-                            // 额外检查：如果读取的数据全为零且接近文件末尾，可能是空数据
-                            let is_likely_padding = bytes_read_per_channel[i] > actual_data_sizes[i] * 9 / 10 
-                                && buffer.iter().all(|&b| b == 0);
-                            
-                            if !is_likely_padding {
-                                samples[i] = if self.bytes_per_sample == 3 {
-                                    (buffer[0] as u32) | 
-                                    ((buffer[1] as u32) << 8) | 
-                                    ((buffer[2] as u32) << 16)
-                                } else {
-                                    u16::from_le_bytes([buffer[0], buffer[1]]) as u32
-                                };
-                                bytes_read_per_channel[i] += self.bytes_per_sample as u64;
-                                all_eof = false;
-                            } else {
-                                samples[i] = 0;
-                                println!("\n⚠️  通道{}检测到尾部空数据，停止读取", i);
-                            }
-                        }
-                        Err(_) => samples[i] = 0,
+                    if reader.read_exact(&mut buffer).is_ok() {
+                        samples[i] = if self.bytes_per_sample == 3 {
+                            (buffer[0] as u32) | ((buffer[1] as u32) << 8) | ((buffer[2] as u32) << 16)
+                        } else {
+                            u16::from_le_bytes([buffer[0], buffer[1]]) as u32
+                        };
+                        bytes_read_per_channel[i] += self.bytes_per_sample as u64;
+                        all_eof = false;
                     }
-                } else {
-                    samples[i] = 0;
                 }
             }
             
@@ -676,84 +768,157 @@ impl StreamingCsvConverter {
                 break;
             }
             
-            let timestamp = sample_index as f64 / self.sample_rate as f64;
+            // 高效的记录构建
+            let mut record = Vec::with_capacity(record_size);
             
-            if include_gps {
-                // 流式获取GPS数据
-                let gps_data = if let Some(ref mut gps_reader) = gps_reader {
-                    gps_reader.get_gps_for_timestamp(timestamp)?
-                } else {
-                    None
-                };
-                
-                let (lat, lon, alt, speed, heading, satellites, hdop, valid) = 
-                    if let Some(gps) = gps_data {
-                        (gps.latitude, gps.longitude, gps.altitude, gps.speed, 
-                         gps.heading, gps.satellites, gps.hdop, gps.valid)
-                    } else {
-                        (0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0, 0)
-                    };
-                
-                csv_writer.write_record(&[
-                    &timestamp.to_string(),
-                    &sample_index.to_string(),
-                    &samples[0].to_string(),
-                    &samples[1].to_string(),
-                    &samples[2].to_string(),
-                    &format!("{:.8}", lat),
-                    &format!("{:.8}", lon),
-                    &format!("{:.2}", alt),
-                    &format!("{:.2}", speed),
-                    &format!("{:.2}", heading),
-                    &satellites.to_string(),
-                    &format!("{:.2}", hdop),
-                    &valid.to_string(),
-                ])?;
-            } else {
-                csv_writer.write_record(&[
-                    &timestamp.to_string(),
-                    &sample_index.to_string(),
-                    &samples[0].to_string(),
-                    &samples[1].to_string(),
-                    &samples[2].to_string(),
-                ])?;
+            // 使用预分配的字符串缓冲区
+            string_buffer.clear();
+            string_buffer.push_str(&current_timestamp_ns.to_string());
+            record.push(string_buffer.clone());
+            
+            string_buffer.clear();
+            string_buffer.push_str(&sample_index.to_string());
+            record.push(string_buffer.clone());
+            
+            // ADC数据
+            for &sample in &samples {
+                string_buffer.clear();
+                string_buffer.push_str(&sample.to_string());
+                record.push(string_buffer.clone());
             }
             
-            sample_index += 1;
-            csv_row_count += 1;
+            // GPS数据
+            if let Some(ref gps) = current_gps {
+                record.push(format!("{:.8}", gps.latitude));
+                record.push(format!("{:.8}", gps.longitude));
+                record.push(format!("{:.2}", gps.altitude));
+                record.push(format!("{:.2}", gps.speed));
+                record.push(format!("{:.2}", gps.heading));
+                record.push(gps.satellites.to_string());
+                record.push(format!("{:.2}", gps.hdop));
+                record.push(gps.valid.to_string());
+            } else {
+                record.extend_from_slice(&["0.0", "0.0", "0.0", "0.0", "0.0", "0", "0.0", "0"]
+                    .iter().map(|s| s.to_string()).collect::<Vec<_>>());
+            }
             
-            // 定期刷新CSV缓冲区
-            if csv_row_count % CSV_FLUSH_INTERVAL == 0 {
+            csv_batch.push(record);
+            
+            // 批量写入
+            if csv_batch.len() >= CSV_BATCH_SIZE {
+                for batch_record in csv_batch.drain(..) {
+                    csv_writer.write_record(&batch_record)?;
+                }
                 csv_writer.flush()?;
             }
             
-            // 显示进度和内存使用情况
+            sample_index += 1;
+            
+            // 进度显示
             if sample_index % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
                 let progress = (sample_index * 100) / actual_total_samples;
                 let elapsed = start_time.elapsed();
                 let rate = sample_index as f64 / elapsed.as_secs_f64();
-                let eta_seconds = if rate > 0.0 {
-                    (actual_total_samples - sample_index) as f64 / rate
-                } else {
-                    0.0
-                };
                 
-                print!("\r🔄 进度: {}% ({}/{}M) | 速度: {:.0}K样本/秒 | 预计剩余: {:.0}分钟", 
-                       progress, 
-                       sample_index / 1_000_000, 
-                       actual_total_samples / 1_000_000,
-                       rate / 1000.0,
-                       eta_seconds / 60.0);
+                print!("\r🔄 进度: {}% ({}/{}M) | 速度: {:.0}K样本/秒 | GPS: {}", 
+                       progress, sample_index / 1_000_000, actual_total_samples / 1_000_000,
+                       rate / 1000.0, gps_updates);
                 stdout().flush().unwrap();
-                
-                // 检查内存使用情况
-                if sample_index % (PROGRESS_UPDATE_INTERVAL as u64 * 10) == 0 {
-                    Self::check_memory_usage();
-                }
             }
         }
         
-        // 最终刷新
+        // 写入剩余批次
+        for batch_record in csv_batch.drain(..) {
+            csv_writer.write_record(&batch_record)?;
+        }
+        csv_writer.flush()?;
+        
+        let total_time = start_time.elapsed();
+        println!("\n✅ 转换完成：{} 样本，{} GPS更新，耗时 {:.1} 分钟", 
+                 sample_index, gps_updates, total_time.as_secs_f64() / 60.0);
+        
+        Ok(())
+    }
+    
+    // 无GPS的高性能转换
+    fn convert_without_gps(
+        &self,
+        adc_readers: &mut Vec<BufReader<File>>,
+        actual_data_sizes: &[u64],
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        actual_total_samples: u64,
+        csv_batch: &mut Vec<Vec<String>>,
+        string_buffer: &mut String,
+    ) -> Result<()> {
+        let mut sample_index = 0u64;
+        let mut bytes_read_per_channel = vec![0u64; 3];
+        let start_time = std::time::Instant::now();
+        let mut buffer = vec![0u8; self.bytes_per_sample];
+        
+        loop {
+            let current_timestamp_ns = base_timestamp_ns + sample_index as u128;
+            
+            // 批量读取ADC数据
+            let mut samples = [0u32; 3];
+            let mut all_eof = true;
+            
+            for (i, reader) in adc_readers.iter_mut().enumerate() {
+                if bytes_read_per_channel[i] + self.bytes_per_sample as u64 <= actual_data_sizes[i] {
+                    if reader.read_exact(&mut buffer).is_ok() {
+                        samples[i] = if self.bytes_per_sample == 3 {
+                            (buffer[0] as u32) | ((buffer[1] as u32) << 8) | ((buffer[2] as u32) << 16)
+                        } else {
+                            u16::from_le_bytes([buffer[0], buffer[1]]) as u32
+                        };
+                        bytes_read_per_channel[i] += self.bytes_per_sample as u64;
+                        all_eof = false;
+                    }
+                }
+            }
+            
+            if all_eof || sample_index >= actual_total_samples {
+                break;
+            }
+            
+            // 高效记录构建（无GPS）
+            let record = vec![
+                current_timestamp_ns.to_string(),
+                sample_index.to_string(),
+                samples[0].to_string(),
+                samples[1].to_string(),
+                samples[2].to_string(),
+            ];
+            
+            csv_batch.push(record);
+            
+            // 批量写入
+            if csv_batch.len() >= CSV_BATCH_SIZE {
+                for batch_record in csv_batch.drain(..) {
+                    csv_writer.write_record(&batch_record)?;
+                }
+                csv_writer.flush()?;
+            }
+            
+            sample_index += 1;
+            
+            // 进度显示
+            if sample_index % PROGRESS_UPDATE_INTERVAL as u64 == 0 {
+                let progress = (sample_index * 100) / actual_total_samples;
+                let elapsed = start_time.elapsed();
+                let rate = sample_index as f64 / elapsed.as_secs_f64();
+                
+                print!("\r🔄 进度: {}% ({}/{}M) | 速度: {:.0}K样本/秒", 
+                       progress, sample_index / 1_000_000, actual_total_samples / 1_000_000,
+                       rate / 1000.0);
+                stdout().flush().unwrap();
+            }
+        }
+        
+        // 写入剩余批次
+        for batch_record in csv_batch.drain(..) {
+            csv_writer.write_record(&batch_record)?;
+        }
         csv_writer.flush()?;
         
         let total_time = start_time.elapsed();
@@ -761,6 +926,20 @@ impl StreamingCsvConverter {
                  sample_index, total_time.as_secs_f64() / 60.0);
         
         Ok(())
+    }
+    
+    fn extract_base_timestamp(&self) -> Result<u128> {
+        let dir_name = Path::new(&self.data_dir)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| anyhow::anyhow!("无法获取目录名"))?;
+        
+        if let Some(ts_str) = dir_name.strip_prefix("data_") {
+            ts_str.parse::<u128>()
+                .map_err(|_| anyhow::anyhow!("无法解析时间戳: {}", ts_str))
+        } else {
+            Err(anyhow::anyhow!("目录名格式不正确: {}", dir_name))
+        }
     }
     
     fn check_memory_usage() {
@@ -782,67 +961,81 @@ impl StreamingCsvConverter {
     }
 }
 
-// GPS流式读取器 - 避免一次性加载所有GPS数据
+// GPS流式读取器 - 带缓存优化
 struct GpsStreamReader {
     reader: BufReader<File>,
-    current_gps: Option<GpsData>,
-    next_gps: Option<GpsData>,
+    gps_cache: Vec<GpsData>,
+    cache_index: usize,
     buffer: [u8; 71],
+    eof_reached: bool,
 }
 
 impl GpsStreamReader {
     fn new(gps_file: &str) -> Result<Self> {
         let file = File::open(gps_file)?;
-        let mut reader = BufReader::with_capacity(READ_BUFFER_SIZE, file);
-        let buffer = [0u8; 71];
+        let reader = BufReader::with_capacity(READ_BUFFER_SIZE, file);
         
         let mut stream_reader = Self {
             reader,
-            current_gps: None,
-            next_gps: None,
-            buffer,
+            gps_cache: Vec::with_capacity(GPS_CACHE_SIZE),
+            cache_index: 0,
+            buffer: [0u8; 71],
+            eof_reached: false,
         };
         
-        // 预读第一个GPS数据
-        stream_reader.advance_gps()?;
+        // 预加载GPS缓存
+        stream_reader.refill_cache()?;
         
         Ok(stream_reader)
     }
     
-    fn advance_gps(&mut self) -> Result<()> {
-        self.current_gps = self.next_gps.take();
+    fn refill_cache(&mut self) -> Result<()> {
+        if self.eof_reached {
+            return Ok(());
+        }
         
-        match self.reader.read_exact(&mut self.buffer) {
-            Ok(_) => {
-                if let Ok(gps) = Self::parse_gps_packet(&self.buffer) {
-                    self.next_gps = Some(gps);
+        self.gps_cache.clear();
+        self.cache_index = 0;
+        
+        // 批量读取GPS数据到缓存
+        for _ in 0..GPS_CACHE_SIZE {
+            match self.reader.read_exact(&mut self.buffer) {
+                Ok(_) => {
+                    if let Ok(gps) = Self::parse_gps_packet(&self.buffer) {
+                        self.gps_cache.push(gps);
+                    }
                 }
-            }
-            Err(_) => {
-                self.next_gps = None;
+                Err(_) => {
+                    self.eof_reached = true;
+                    break;
+                }
             }
         }
         
+        println!("📍 GPS缓存已加载: {} 条记录", self.gps_cache.len());
         Ok(())
     }
     
-    fn get_gps_for_timestamp(&mut self, timestamp: f64) -> Result<Option<GpsData>> {
-        // 寻找最接近的GPS数据
-        while let Some(ref next_gps) = self.next_gps {
-            if next_gps.timestamp > timestamp {
-                break;
+    fn get_next_gps(&mut self) -> Result<Option<GpsData>> {
+        // 检查是否需要重新填充缓存
+        if self.cache_index >= self.gps_cache.len() {
+            if self.eof_reached {
+                return Ok(None);
             }
-            self.advance_gps()?;
-        }
-        
-        // 返回当前GPS数据（如果时间戳匹配）
-        if let Some(ref current_gps) = self.current_gps {
-            if (current_gps.timestamp - timestamp).abs() < 0.5 {
-                return Ok(Some(current_gps.clone()));
+            self.refill_cache()?;
+            if self.gps_cache.is_empty() {
+                return Ok(None);
             }
         }
         
-        Ok(None)
+        // 从缓存中获取GPS数据
+        if self.cache_index < self.gps_cache.len() {
+            let gps_data = self.gps_cache[self.cache_index].clone();
+            self.cache_index += 1;
+            Ok(Some(gps_data))
+        } else {
+            Ok(None)
+        }
     }
     
     fn parse_gps_packet(buffer: &[u8; 71]) -> Result<GpsData> {
@@ -1059,11 +1252,6 @@ fn main() -> Result<()> {
     
     Ok(())
 }
-
-
-
-
-
 
 
 
