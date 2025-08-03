@@ -117,21 +117,20 @@ impl StringCache {
 
 // SIMD优化数据转换
 fn convert_samples_simd(data: &[u8], bytes_per_sample: usize) -> Vec<u32> {
-    let sample_count = data.len() / bytes_per_sample;
-    let mut samples = Vec::with_capacity(sample_count);
+    let mut samples = Vec::new();
     
     if bytes_per_sample == 3 {
-        // 24位数据批量转换
+        // 24位数据转换
         for chunk in data.chunks_exact(3) {
-            let sample = (chunk[0] as u32) | 
+            let sample = ((chunk[2] as u32) << 16) | 
                         ((chunk[1] as u32) << 8) | 
-                        ((chunk[2] as u32) << 16);
+                        (chunk[0] as u32);
             samples.push(sample);
         }
-    } else {
-        // 16位数据批量转换
+    } else if bytes_per_sample == 2 {
+        // 16位数据转换
         for chunk in data.chunks_exact(2) {
-            let sample = u16::from_le_bytes([chunk[0], chunk[1]]) as u32;
+            let sample = ((chunk[1] as u32) << 8) | (chunk[0] as u32);
             samples.push(sample);
         }
     }
@@ -191,7 +190,7 @@ fn ultra_fast_csv_write(
     Ok(())
 }
 
-// 并行数据块
+// 数据块结构
 #[derive(Debug, Clone)]
 struct DataChunk {
     channel_id: usize,
@@ -446,42 +445,30 @@ impl CsvConverter {
         Ok(handle)
     }
     
-    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(u64, [u32; 3])>> {
+    fn merge_channel_data(chunks: Vec<DataChunk>) -> Result<Vec<(usize, Vec<u32>)>> {
         if chunks.is_empty() {
             return Ok(Vec::new());
         }
         
-        // 验证所有通道的样本数是否一致
-        let sample_counts: Vec<usize> = chunks.iter().map(|c| c.samples.len()).collect();
-        let min_samples = *sample_counts.iter().min().unwrap_or(&0);
-        let max_samples = *sample_counts.iter().max().unwrap_or(&0);
+        // 找到最小样本数以保持对齐
+        let min_samples = chunks.iter()
+            .filter(|c| !c.samples.is_empty())
+            .map(|c| c.samples.len())
+            .min()
+            .unwrap_or(0);
         
-        if min_samples != max_samples {
-            println!("⚠️  检测到通道样本数不一致: {:?}", sample_counts);
-            println!("   使用最小样本数: {} 进行对齐", min_samples);
-        }
+        let mut merged = Vec::new();
         
-        let start_sample = chunks[0].start_sample;
-        let mut merged = Vec::with_capacity(min_samples);
-        
-        // 按样本索引严格对齐合并
         for i in 0..min_samples {
-            let mut sample_data = [0u32; 3];
-            let mut channels_found = 0;
+            let mut sample_set = vec![0u32; 3]; // 3个通道
             
             for chunk in &chunks {
-                if chunk.channel_id < 3 && i < chunk.samples.len() {
-                    sample_data[chunk.channel_id] = chunk.samples[i];
-                    channels_found += 1;
+                if i < chunk.samples.len() {
+                    sample_set[chunk.channel_id] = chunk.samples[i];
                 }
             }
             
-            // 只有当所有3个通道都有数据时才添加
-            if channels_found == 3 {
-                merged.push((start_sample + i as u64, sample_data));
-            } else {
-                println!("⚠️  样本 {} 缺少通道数据，跳过", start_sample + i as u64);
-            }
+            merged.push((i, sample_set));
         }
         
         Ok(merged)
@@ -1684,6 +1671,42 @@ convert_to_mat73();
         Ok(())
     }
 }
+
+// 二进制文件读取器（内存映射）
+struct BinaryReader {
+    mmap: memmap2::Mmap,
+    position: usize,
+    bytes_per_sample: usize,
+}
+
+impl BinaryReader {
+    fn new(mmap: memmap2::Mmap) -> Self {
+        Self {
+            mmap,
+            position: 0,
+            bytes_per_sample: 3, // 默认3字节/样本
+        }
+    }
+    
+    fn read_batch(&mut self, count: usize) -> Option<&[u8]> {
+        let bytes_needed = count * self.bytes_per_sample;
+        if self.position + bytes_needed <= self.mmap.len() {
+            let data = &self.mmap[self.position..self.position + bytes_needed];
+            self.position += bytes_needed;
+            Some(data)
+        } else {
+            None
+        }
+    }
+    
+    fn remaining_samples(&self) -> usize {
+        (self.mmap.len() - self.position) / self.bytes_per_sample
+    }
+}
+
+
+
+
 
 
 
