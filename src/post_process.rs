@@ -241,10 +241,7 @@ impl CsvConverter {
     }
     
     fn convert_to_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
-        println!("🚀 启动超高速并行转换...");
-        
-        // 首先验证数据对齐性
-        self.verify_data_alignment()?;
+        println!("🚀 启动流式CSV转换...");
         
         let base_timestamp_ns = self.extract_base_timestamp()?;
         println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
@@ -254,24 +251,258 @@ impl CsvConverter {
         let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
         let mut csv_writer = csv::Writer::from_writer(buffered_writer);
         
-        // 写入头部
+        // 写入正确的头部
         if include_gps {
             csv_writer.write_record(&[
                 "timestamp_ns", "sample_index", 
-                "channel_0", "channel_1", "channel_2",
+                "ch0", "ch1", "ch2",
                 "gps_lat", "gps_lon", "gps_alt", "gps_speed", "gps_heading",
                 "gps_satellites", "gps_hdop", "gps_valid"
             ])?;
         } else {
             csv_writer.write_record(&[
                 "timestamp_ns", "sample_index", 
-                "channel_0", "channel_1", "channel_2"
+                "ch0", "ch1", "ch2"
             ])?;
         }
         
-        // 启动并行读取和转换
-        self.parallel_convert_and_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
+        // 启动流式转换
+        self.stream_convert_csv(&mut csv_writer, base_timestamp_ns, include_gps)?;
         
+        println!("✅ CSV转换完成: {}", output_file);
+        Ok(())
+    }
+    
+    fn stream_convert_csv(
+        &self,
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        include_gps: bool,
+    ) -> Result<()> {
+        // 创建内存映射读取器
+        let mut readers = Vec::new();
+        for i in 0..3 {
+            let file_path = format!("{}/ch{}_1msps_data.bin", self.data_dir, i);
+            if Path::new(&file_path).exists() {
+                readers.push(FastFileReader::new(&file_path, self.bytes_per_sample)?);
+            } else {
+                return Err(anyhow::anyhow!("通道 {} 数据文件不存在", i));
+            }
+        }
+        
+        let mut sample_index = 0u64;
+        let mut total_samples = 0u64;
+        let start_time = std::time::Instant::now();
+        
+        println!("🔄 开始流式转换...");
+        
+        loop {
+            // 同步读取所有通道的批次数据
+            let mut batch_data = Vec::new();
+            let mut all_eof = true;
+            
+            for reader in readers.iter_mut() {
+                if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
+                    let samples = convert_samples_simd(data, self.bytes_per_sample);
+                    if !samples.is_empty() {
+                        batch_data.push(samples);
+                        all_eof = false;
+                    } else {
+                        batch_data.push(Vec::new());
+                    }
+                } else {
+                    batch_data.push(Vec::new());
+                }
+            }
+            
+            if all_eof {
+                break;
+            }
+            
+            // 找到最小样本数确保对齐
+            let min_samples = batch_data.iter()
+                .filter(|samples| !samples.is_empty())
+                .map(|samples| samples.len())
+                .min()
+                .unwrap_or(0);
+            
+            // 逐样本写入CSV
+            for i in 0..min_samples {
+                let timestamp_ns = base_timestamp_ns + (sample_index * 1_000_000_000 / self.sample_rate as u128);
+                
+                let mut record = vec![
+                    timestamp_ns.to_string(),
+                    sample_index.to_string(),
+                ];
+                
+                // 添加3个通道数据
+                for ch in 0..3 {
+                    if ch < batch_data.len() && i < batch_data[ch].len() {
+                        record.push(batch_data[ch][i].to_string());
+                    } else {
+                        record.push("0".to_string());
+                    }
+                }
+                
+                // TODO: 添加GPS数据处理
+                if include_gps {
+                    record.extend_from_slice(&[
+                        "0.0".to_string(), "0.0".to_string(), "0.0".to_string(),
+                        "0.0".to_string(), "0.0".to_string(), "0".to_string(),
+                        "0.0".to_string(), "0".to_string()
+                    ]);
+                }
+                
+                csv_writer.write_record(&record)?;
+                sample_index += 1;
+                total_samples += 1;
+                
+                // 进度显示
+                if total_samples % PROGRESS_UPDATE_INTERVAL == 0 {
+                    let elapsed = start_time.elapsed();
+                    let rate = total_samples as f64 / elapsed.as_secs_f64();
+                    print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
+                           total_samples / 1_000_000, rate / 1000.0);
+                    stdout().flush().unwrap();
+                }
+            }
+            
+            // 定期刷新缓冲区
+            if total_samples % (MEGA_BATCH_SIZE as u64 * 5) == 0 {
+                csv_writer.flush()?;
+            }
+        }
+        
+        csv_writer.flush()?;
+        println!("\n✅ 流式转换完成: {} 样本", total_samples);
+        Ok(())
+    }
+    
+    fn convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
+        println!("🚀 启动流式紧凑CSV转换...");
+        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+        
+        let csv_file = File::create(output_file)?;
+        let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
+        let mut csv_writer = csv::Writer::from_writer(buffered_writer);
+        
+        // 紧凑头部 - 去掉sample_index
+        if include_gps {
+            csv_writer.write_record(&[
+                "timestamp_ns", "ch0", "ch1", "ch2",
+                "lat", "lon", "alt", "speed", "heading", "sats", "hdop", "valid"
+            ])?;
+        } else {
+            csv_writer.write_record(&["timestamp_ns", "ch0", "ch1", "ch2"])?;
+        }
+        
+        self.stream_convert_compact_csv(&mut csv_writer, base_timestamp_ns, include_gps)?;
+        
+        println!("✅ 紧凑CSV转换完成: {}", output_file);
+        Ok(())
+    }
+    
+    fn stream_convert_compact_csv(
+        &self,
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        include_gps: bool,
+    ) -> Result<()> {
+        // 创建内存映射读取器
+        let mut readers = Vec::new();
+        for i in 0..3 {
+            let file_path = format!("{}/ch{}_1msps_data.bin", self.data_dir, i);
+            if Path::new(&file_path).exists() {
+                readers.push(FastFileReader::new(&file_path, self.bytes_per_sample)?);
+            } else {
+                return Err(anyhow::anyhow!("通道 {} 数据文件不存在", i));
+            }
+        }
+        
+        let mut sample_index = 0u64;
+        let mut total_samples = 0u64;
+        let start_time = std::time::Instant::now();
+        
+        println!("🔄 开始紧凑流式转换...");
+        
+        loop {
+            // 同步读取所有通道的批次数据
+            let mut batch_data = Vec::new();
+            let mut all_eof = true;
+            
+            for reader in readers.iter_mut() {
+                if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
+                    let samples = convert_samples_simd(data, self.bytes_per_sample);
+                    if !samples.is_empty() {
+                        batch_data.push(samples);
+                        all_eof = false;
+                    } else {
+                        batch_data.push(Vec::new());
+                    }
+                } else {
+                    batch_data.push(Vec::new());
+                }
+            }
+            
+            if all_eof {
+                break;
+            }
+            
+            // 找到最小样本数确保对齐
+            let min_samples = batch_data.iter()
+                .filter(|samples| !samples.is_empty())
+                .map(|samples| samples.len())
+                .min()
+                .unwrap_or(0);
+            
+            // 逐样本写入紧凑CSV (无sample_index)
+            for i in 0..min_samples {
+                let timestamp_ns = base_timestamp_ns + (sample_index * 1_000_000_000 / self.sample_rate as u128);
+                
+                let mut record = vec![timestamp_ns.to_string()];
+                
+                // 添加3个通道数据
+                for ch in 0..3 {
+                    if ch < batch_data.len() && i < batch_data[ch].len() {
+                        record.push(batch_data[ch][i].to_string());
+                    } else {
+                        record.push("0".to_string());
+                    }
+                }
+                
+                // TODO: 添加GPS数据处理
+                if include_gps {
+                    record.extend_from_slice(&[
+                        "0.0".to_string(), "0.0".to_string(), "0.0".to_string(),
+                        "0.0".to_string(), "0.0".to_string(), "0".to_string(),
+                        "0.0".to_string(), "0".to_string()
+                    ]);
+                }
+                
+                csv_writer.write_record(&record)?;
+                sample_index += 1;
+                total_samples += 1;
+                
+                // 进度显示
+                if total_samples % PROGRESS_UPDATE_INTERVAL == 0 {
+                    let elapsed = start_time.elapsed();
+                    let rate = total_samples as f64 / elapsed.as_secs_f64();
+                    print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
+                           total_samples / 1_000_000, rate / 1000.0);
+                    stdout().flush().unwrap();
+                }
+            }
+            
+            // 定期刷新缓冲区
+            if total_samples % (MEGA_BATCH_SIZE as u64 * 5) == 0 {
+                csv_writer.flush()?;
+            }
+        }
+        
+        csv_writer.flush()?;
+        println!("\n✅ 紧凑流式转换完成: {} 样本", total_samples);
         Ok(())
     }
     
@@ -1371,6 +1602,7 @@ impl BinaryReader {
         (self.mmap.len() - self.position) / self.bytes_per_sample
     }
 }
+
 
 
 
