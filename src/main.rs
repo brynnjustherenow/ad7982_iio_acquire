@@ -808,7 +808,7 @@ impl DynamicMmapWriter {
 fn high_performance_storage_thread(
     data_receiver: mpsc::Receiver<DataPacket>,
     stats: Arc<PerformanceStats>,
-    data_dir: String, // 新增参数
+    data_dir: String,
 ) -> Result<()> {
     let mut writers: std::collections::HashMap<usize, DynamicMmapWriter> = std::collections::HashMap::new();
     let mut fallback_buffers: std::collections::HashMap<usize, Vec<u8>> = std::collections::HashMap::new();
@@ -838,45 +838,65 @@ fn high_performance_storage_thread(
     let mut last_flush = Instant::now();
     let flush_interval = Duration::from_millis(100);
     
-    while let Ok(packet) = data_receiver.recv() {
-        let channel_id = packet.channel_id;
+    // 使用带超时的接收，定期检查停止信号
+    loop {
+        // 检查停止信号
+        if SHOULD_STOP.load(Ordering::Relaxed) {
+            println!("🛑 存储线程收到停止信号，开始最终化...");
+            break;
+        }
         
-        // 准备数据 - 直接使用u8数据，无需转换
-        let data_bytes = packet.data; // 已经是Vec<u8>格式
-        
-        let bytes_written = if let Some(writer) = writers.get_mut(&channel_id) {
-            // 动态mmap写入
-            match writer.write_data(&data_bytes) {
-                Ok(bytes) => bytes,
-                Err(e) => {
-                    eprintln!("通道 {} mmap写入失败: {}", channel_id, e);
-                    writers.remove(&channel_id);
-                    fallback_buffers.insert(channel_id, data_bytes);
-                    0
-                }
-            }
-        } else {
-            // 缓冲模式写入
-            if let Some(buffer) = fallback_buffers.get_mut(&channel_id) {
-                buffer.extend_from_slice(&data_bytes);
+        // 带超时的数据接收
+        match data_receiver.recv_timeout(Duration::from_millis(100)) {
+            Ok(packet) => {
+                let channel_id = packet.channel_id;
                 
-                if buffer.len() >= 300_000 {
-                    let filename = format!("{}/ch{}_1msps_data.bin", data_dir, channel_id);
-                    let mut file = OpenOptions::new().append(true).open(&filename)?;
-                    file.write_all(buffer)?;
-                    let bytes = buffer.len();
-                    buffer.clear();
-                    bytes
+                // 准备数据 - 直接使用u8数据，无需转换
+                let data_bytes = packet.data;
+                
+                let bytes_written = if let Some(writer) = writers.get_mut(&channel_id) {
+                    // 动态mmap写入
+                    match writer.write_data(&data_bytes) {
+                        Ok(bytes) => bytes,
+                        Err(e) => {
+                            eprintln!("通道 {} mmap写入失败: {}", channel_id, e);
+                            writers.remove(&channel_id);
+                            fallback_buffers.insert(channel_id, data_bytes);
+                            0
+                        }
+                    }
                 } else {
-                    0
+                    // 缓冲模式写入
+                    if let Some(buffer) = fallback_buffers.get_mut(&channel_id) {
+                        buffer.extend_from_slice(&data_bytes);
+                        
+                        if buffer.len() >= 300_000 {
+                            let filename = format!("{}/ch{}_1msps_data.bin", data_dir, channel_id);
+                            let mut file = OpenOptions::new().append(true).open(&filename)?;
+                            file.write_all(buffer)?;
+                            let bytes = buffer.len();
+                            buffer.clear();
+                            bytes
+                        } else {
+                            0
+                        }
+                    } else {
+                        0
+                    }
+                };
+                
+                if bytes_written > 0 {
+                    stats.bytes_written.fetch_add(bytes_written as u64, Ordering::Relaxed);
                 }
-            } else {
-                0
             }
-        };
-        
-        if bytes_written > 0 {
-            stats.bytes_written.fetch_add(bytes_written as u64, Ordering::Relaxed);
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                // 超时，继续循环检查停止信号
+                continue;
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                println!("📡 数据通道已断开，存储线程准备退出");
+                break;
+            }
         }
         
         // 定期同步
@@ -906,8 +926,11 @@ fn high_performance_storage_thread(
         }
     }
     
-    // 最终处理
-    for writer in writers.values_mut() {
+    println!("🔧 开始最终化所有写入器...");
+    
+    // 最终处理 - 这里会调用finalize()
+    for (ch_id, writer) in writers.iter_mut() {
+        println!("🔧 最终化通道 {} 写入器...", ch_id);
         if let Err(e) = writer.finalize() {
             eprintln!("最终化写入器失败: {}", e);
         }
@@ -925,7 +948,7 @@ fn high_performance_storage_thread(
         }
     }
     
-    println!("高性能存储线程退出，数据保存在: {}", data_dir);
+    println!("✅ 高性能存储线程退出，数据保存在: {}", data_dir);
     Ok(())
 }
 
