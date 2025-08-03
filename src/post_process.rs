@@ -1001,7 +1001,6 @@ enum OutputFormat {
 
 impl CsvConverter {
     fn convert_with_user_choice(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
-        let format = self.select_output_format();
         let estimated_size = self.estimate_output_size(&format, include_gps)?;
         
         println!("\n🚀 开始转换 (预计大小: {:.2}GB)...", estimated_size);
@@ -1502,10 +1501,13 @@ fn main() -> Result<()> {
         false
     };
     
-    // 4. 创建转换器并选择输出格式
+    // 4. 创建转换器
     let converter = CsvConverter::new(&selected_data.path)?;
-    
-    // 5. 计算实际预计大小
+
+    // 5. 获取输出格式选择（移到这里）
+    let output_format = converter.select_output_format();
+
+    // 6. 计算实际预计大小
     let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
     
     println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
@@ -1592,4 +1594,6 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
+
 
