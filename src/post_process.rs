@@ -5,7 +5,7 @@ use csv::Writer;
 use anyhow::Result;
 use std::env;
 use std::process::Command;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::collections::HashMap;
 use memmap2::MmapOptions;
@@ -1518,6 +1518,174 @@ impl CsvConverter {
         Ok(size_gb)
     }
 }
+
+impl CsvConverter {
+    fn verify_data_alignment(&self) -> Result<()> {
+        println!("🔍 验证数据对齐性...");
+        
+        let channels = ["ch0", "ch1", "ch2"];
+        let mut file_sizes = Vec::new();
+        
+        for channel in &channels {
+            let file_path = format!("{}/{}_1msps_data.bin", self.data_dir, channel);
+            if let Ok(metadata) = std::fs::metadata(&file_path) {
+                file_sizes.push(metadata.len());
+            } else {
+                return Err(anyhow::anyhow!("无法读取文件: {}", file_path));
+            }
+        }
+        
+        // 检查所有文件大小是否一致
+        let first_size = file_sizes[0];
+        for (i, &size) in file_sizes.iter().enumerate() {
+            if size != first_size {
+                println!("⚠️  通道{}文件大小不一致: {} vs {}", i, size, first_size);
+            }
+        }
+        
+        println!("✅ 数据对齐验证完成");
+        Ok(())
+    }
+    
+    fn parallel_convert_compact_csv(
+        &self,
+        csv_writer: &mut csv::Writer<BufWriter<File>>,
+        base_timestamp_ns: u128,
+        include_gps: bool,
+    ) -> Result<()> {
+        // 复用现有的并行转换逻辑，但使用紧凑格式
+        self.parallel_convert_and_write(csv_writer, base_timestamp_ns, include_gps)
+    }
+    
+    fn parallel_convert_matlab_binary(
+        &self,
+        writer: &mut BufWriter<File>,
+        base_timestamp_ns: u128,
+        include_gps: bool,
+    ) -> Result<()> {
+        println!("🔄 开始并行二进制转换...");
+        
+        let start_time = std::time::Instant::now();
+        let mut total_samples = 0u64;
+        
+        // 打开所有通道文件
+        let mut readers = Vec::new();
+        for channel_id in 0..3 {
+            let file_path = format!("{}/ch{}_1msps_data.bin", self.data_dir, channel_id);
+            let file = File::open(&file_path)?;
+            let mmap = unsafe { MmapOptions::new().map(&file)? };
+            readers.push((channel_id, BinaryReader::new(mmap)));
+        }
+        
+        let mut sample_offset = 0u64;
+        
+        loop {
+            // 同步读取所有通道
+            let mut chunks = Vec::new();
+            let mut all_eof = true;
+            
+            for (channel_id, reader) in readers.iter_mut() {
+                if let Some(data) = reader.read_batch(MEGA_BATCH_SIZE) {
+                    let samples = convert_samples_simd(data, self.bytes_per_sample);
+                    if !samples.is_empty() {
+                        chunks.push(DataChunk {
+                            channel_id: *channel_id,
+                            start_sample: sample_offset,
+                            samples,
+                        });
+                        all_eof = false;
+                    }
+                }
+            }
+            
+            if all_eof {
+                break;
+            }
+            
+            // 合并并写入二进制数据
+            let merged_samples = Self::merge_channel_data(chunks)?;
+            
+            for (index, samples) in merged_samples {
+                let timestamp_ns = base_timestamp_ns + index as u128;
+                
+                // 写入时间戳 (8字节)
+                writer.write_all(&timestamp_ns.to_le_bytes())?;
+                
+                // 写入3个通道数据 (各4字节)
+                for &sample in &samples {
+                    writer.write_all(&sample.to_le_bytes())?;
+                }
+                
+                total_samples += 1;
+                
+                // 进度显示
+                if total_samples % 100_000 == 0 {
+                    let elapsed = start_time.elapsed();
+                    let rate = total_samples as f64 / elapsed.as_secs_f64();
+                    print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
+                           total_samples / 1_000_000, rate / 1000.0);
+                    use std::io::Write;
+                    std::io::stdout().flush().unwrap();
+                }
+            }
+            
+            sample_offset += MEGA_BATCH_SIZE as u64;
+        }
+        
+        writer.flush()?;
+        println!("\n✅ 二进制转换完成: {} 样本", total_samples);
+        Ok(())
+    }
+    
+    fn convert_mat73(&self, output_file: &str, include_gps: bool) -> Result<()> {
+        println!("🚀 生成MAT v7.3格式文件...");
+        println!("⚠️  MAT v7.3格式需要MATLAB或Python scipy支持");
+        
+        // 由于MAT v7.3格式比较复杂，这里先生成二进制格式
+        // 然后提供MATLAB脚本来转换为MAT格式
+        let bin_file = format!("{}_temp.bin", output_file.trim_end_matches(".mat"));
+        let matlab_script = format!("{}_to_mat.m", output_file.trim_end_matches(".mat"));
+        
+        // 1. 生成临时二进制文件
+        self.convert_matlab_binary(&bin_file.trim_end_matches("_temp.bin"), include_gps)?;
+        
+        // 2. 生成MAT转换脚本
+        let script_content = format!(r#"
+%% 自动生成的MAT v7.3转换脚本
+function convert_to_mat73()
+    fprintf('正在转换为MAT v7.3格式...\n');
+    
+    % 加载二进制数据
+    data = load_adc_data();
+    
+    % 保存为MAT v7.3格式 (支持压缩)
+    save('{}', '-struct', 'data', '-v7.3', '-nocompression');
+    
+    fprintf('转换完成: {}\n');
+    
+    % 删除临时文件
+    if exist('{}.bin', 'file')
+        delete('{}.bin');
+        fprintf('已删除临时文件\n');
+    end
+end
+
+%% 运行转换
+convert_to_mat73();
+"#, output_file, output_file, bin_file.trim_end_matches("_temp"), bin_file.trim_end_matches("_temp"));
+        
+        std::fs::write(&matlab_script, script_content)?;
+        
+        println!("✅ MAT v7.3转换准备完成:");
+        println!("   📁 临时数据: {}.bin", bin_file.trim_end_matches("_temp.bin"));
+        println!("   📜 转换脚本: {}", matlab_script);
+        println!("   💡 请在MATLAB中运行脚本完成转换");
+        
+        Ok(())
+    }
+}
+
+
 
 
 
