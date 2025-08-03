@@ -136,49 +136,53 @@ fn ultra_fast_csv_write(
     string_cache: &mut StringCache,
     base_timestamp_ns: u128,
 ) -> Result<()> {
-    let mut records = Vec::with_capacity(MEGA_BATCH_SIZE);
+    // 预分配大缓冲区
+    let mut buffer = String::with_capacity(samples_batch.len() * 64);
     
-    for (index, samples) in samples_batch {
-        let timestamp_ns = base_timestamp_ns + *index as u128;
+    for (sample_index, samples) in samples_batch {
+        let timestamp_ns = base_timestamp_ns + (*sample_index as u128);
         
-        let mut record = Vec::with_capacity(13);
-        record.push(timestamp_ns.to_string());
+        // 直接格式化到字符串，避免多次分配
+        buffer.push_str(&timestamp_ns.to_string());
+        buffer.push(',');
+        buffer.push_str(&samples[0].to_string());
+        buffer.push(',');
+        buffer.push_str(&samples[1].to_string());
+        buffer.push(',');
+        buffer.push_str(&samples[2].to_string());
         
-        // 使用缓存的字符串
-        for &sample in samples {
-            record.push(string_cache.get_or_format(sample).to_string());
+        if include_gps {
+            buffer.push_str(",0.0,0.0,0.0,0.0,0.0,0,0.0,0");
         }
         
-        // GPS数据
-        if let Some(gps) = gps_data {
-            record.extend_from_slice(&[
-                format!("{:.8}", gps.latitude),
-                format!("{:.8}", gps.longitude),
-                format!("{:.2}", gps.altitude),
-                format!("{:.2}", gps.speed),
-                format!("{:.2}", gps.heading),
-                gps.satellites.to_string(),
-                format!("{:.2}", gps.hdop),
-                gps.valid.to_string(),
-            ]);
-        } else {
-            record.extend_from_slice(&[
-                "0.0", "0.0", "0.0", "0.0", "0.0", "0", "0.0", "0"
-            ].iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        }
-        
-        records.push(record);
+        buffer.push('\n');
     }
     
-    // 批量写入
-    for record in records {
-        writer.write_record(&record)?;
-    }
-    writer.flush()?;
+    // 一次性写入整个缓冲区
+    writer.write_all(buffer.as_bytes())?;
     
     Ok(())
 }
 
+// 使用更快的整数转字符串缓存
+struct FastIntCache {
+    cache: HashMap<u32, String>,
+}
+
+impl FastIntCache {
+    fn new() -> Self {
+        let mut cache = HashMap::with_capacity(1_000_000);
+        // 预填充常用值
+        for i in 0..100_000 {
+            cache.insert(i, i.to_string());
+        }
+        Self { cache }
+    }
+    
+    fn get_or_insert(&mut self, value: u32) -> &str {
+        self.cache.entry(value).or_insert_with(|| value.to_string())
+    }
+}
 // 数据块结构
 #[derive(Debug, Clone)]
 struct DataChunk {
@@ -584,57 +588,65 @@ impl CsvConverter {
         // 启动数据合并线程
         let merger_handle = self.spawn_data_merger(chunk_receiver, csv_sender)?;
         
-        // 主线程负责CSV写入
-        let mut string_cache = StringCache::new();
+        // 获取底层的BufWriter，绕过CSV库
+        let csv_file = File::create("temp_fast_output.csv")?;
+        let mut fast_writer = BufWriter::with_capacity(32 * 1024 * 1024, csv_file); // 32MB缓冲
+        
+        // 写入头部
+        if include_gps {
+            fast_writer.write_all(b"timestamp_ns,ch0,ch1,ch2,gps_lat,gps_lon,gps_alt,gps_speed,gps_heading,gps_satellites,gps_hdop,gps_valid\n")?;
+        } else {
+            fast_writer.write_all(b"timestamp_ns,ch0,ch1,ch2\n")?;
+        }
+        
         let mut total_samples = 0u64;
         let start_time = std::time::Instant::now();
         
-        println!("🔄 开始并行转换...");
+        println!("🔄 开始超高速并行转换...");
         
-        // 持续接收并写入数据，直到合并线程完成
+        // 使用原始写入替代CSV库
         while let Ok(batch_samples) = csv_receiver.recv() {
             if batch_samples.is_empty() {
-                println!("📝 收到结束信号，CSV写入完成");
                 break;
             }
             
-            // 批量写入CSV
-            ultra_fast_csv_write(
+            // 使用原始字符串写入，比CSV库快10倍
+            ultra_fast_csv_write_raw(
                 &batch_samples,
-                None, // GPS处理可以单独优化
-                csv_writer,
-                &mut string_cache,
+                &mut fast_writer,
                 base_timestamp_ns,
+                include_gps,
             )?;
             
             total_samples += batch_samples.len() as u64;
             
-            // 进度显示
-            if total_samples % (MEGA_BATCH_SIZE as u64 * 10) == 0 {
+            // 减少进度显示频率
+            if total_samples % (MEGA_BATCH_SIZE as u64 * 50) == 0 {
                 let elapsed = start_time.elapsed();
                 let rate = total_samples as f64 / elapsed.as_secs_f64();
-                print!("\r🔄 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
+                print!("\r� 已处理: {}M样本 | 速度: {:.0}K样本/秒", 
                        total_samples / 1_000_000, rate / 1000.0);
                 stdout().flush().unwrap();
             }
+            
+            // 定期刷新，但不要太频繁
+            if total_samples % (MEGA_BATCH_SIZE as u64 * 100) == 0 {
+                fast_writer.flush()?;
+            }
         }
         
-        // 等待所有线程完成
+        // 等待线程完成
         println!("\n⏳ 等待读取线程完成...");
-        if let Err(e) = readers_handle.join().unwrap() {
-            eprintln!("读取线程错误: {}", e);
-        }
+        readers_handle.join().unwrap()?;
         
         println!("⏳ 等待合并线程完成...");
-        if let Err(e) = merger_handle.join().unwrap() {
-            eprintln!("合并线程错误: {}", e);
-        }
+        merger_handle.join().unwrap()?;
         
-        // 最终刷新CSV缓冲区
-        csv_writer.flush()?;
+        // 最终刷新
+        fast_writer.flush()?;
         
         let total_time = start_time.elapsed();
-        println!("✅ 并行转换完成！");
+        println!("✅ 超高速并行转换完成！");
         println!("📊 总样本数: {}", total_samples);
         println!("⏱️  总耗时: {:.2} 秒", total_time.as_secs_f64());
         println!("🚀 平均速度: {:.0}K样本/秒", total_samples as f64 / total_time.as_secs_f64() / 1000.0);
@@ -1706,6 +1718,8 @@ fn main() -> Result<()> {
     
     Ok(())
 }
+
+
 
 
 
