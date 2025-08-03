@@ -611,7 +611,7 @@ impl CsvConverter {
             }
             
             // 使用原始字符串写入，比CSV库快10倍
-            ultra_fast_csv_write_raw(
+            ultra_fast_csv_write(
                 &batch_samples,
                 &mut fast_writer,
                 base_timestamp_ns,
