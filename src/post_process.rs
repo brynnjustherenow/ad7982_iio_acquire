@@ -1469,32 +1469,6 @@ fn parallel_convert_full_csv(&self, output_file: &str, include_gps: bool) -> Res
 }
 
 }
-fn parallel_convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
-    println!("🚀 启动并行紧凑CSV转换...");
-    
-    let base_timestamp_ns = self.extract_base_timestamp()?;
-    println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
-    
-    let csv_file = File::create(output_file)?;
-    let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
-    let mut csv_writer = csv::Writer::from_writer(buffered_writer);
-    
-    // 写入紧凑头部
-    if include_gps {
-        csv_writer.write_record(&[
-            "timestamp_ns", "ch0", "ch1", "ch2",
-            "lat", "lon", "alt", "speed", "heading", "sats", "hdop", "valid"
-        ])?;
-    } else {
-        csv_writer.write_record(&["timestamp_ns", "ch0", "ch1", "ch2"])?;
-    }
-    
-    self.parallel_convert_and_write(&mut csv_writer, base_timestamp_ns, include_gps)?;
-    
-    println!("✅ 并行紧凑CSV转换完成: {}", output_file);
-    Ok(())
-}
-
 fn main() -> Result<()> {
     TerminalUI::clear_screen();
     TerminalUI::print_header();
