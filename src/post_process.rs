@@ -1944,11 +1944,4 @@ impl CsvConverter {
         Ok(())
     }
     
-    fn parallel_convert_compact_csv(
-        &self,
-        csv_writer: &mut csv::Writer<BufWriter<File>>,
-        base_timestamp_ns: u128,
-        include_gps: bool,
-    ) -> Result<()> {
-        // 复用现有的并行转换
-
+}
