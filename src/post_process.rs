@@ -654,7 +654,7 @@ impl CsvConverter {
         
         let mut merged = Vec::new();
         
-        for i in 0..min_samples {
+        for i in 0..chunks.len() {
             let mut sample_set = [0u32; 3]; // 3个通道的固定数组
             
             for chunk in &chunks {
