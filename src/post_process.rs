@@ -586,10 +586,10 @@ impl CsvConverter {
                 (data_size + header_size) as f64 / 1024.0 / 1024.0 / 1024.0
             },
             OutputFormat::Mat73 => {
-                // MAT v7.3格式，包含压缩
-                let uncompressed_size = samples_per_channel * 20;
-                let compression_ratio = 0.6; // 约60%压缩率
-                (uncompressed_size as f64 * compression_ratio) / 1024.0 / 1024.0 / 1024.0
+                // MAT v7.3格式大小估算
+                let record_size = 20u64;
+                let data_size = samples_per_channel * record_size;
+                (data_size as f64 * 1.2) / 1024.0 / 1024.0 / 1024.0  // 考虑压缩和元数据
             }
         };
         
@@ -901,22 +901,22 @@ import matplotlib.pyplot as plt
 import struct
 from pathlib import Path
 
-def load_adc_data(filename='{}'):
+def load_adc_data(filename="{}"):
     """加载AD7982 ADC二进制数据"""
     
     print(f"正在加载ADC数据: {{filename}}")
     
-    with open(filename, 'rb') as f:
+    with open(filename, "rb") as f:
         # 读取文件头 (32字节)
-        magic = f.read(8).decode('ascii')
-        if magic != 'ADC_DATA':
+        magic = f.read(8).decode("ascii")
+        if magic != "ADC_DATA":
             raise ValueError(f"文件格式错误: 魔数 '{{magic}}' != 'ADC_DATA'")
         
-        version = struct.unpack('<I', f.read(4))[0]
-        sample_rate = struct.unpack('<I', f.read(4))[0]
-        num_channels = struct.unpack('<I', f.read(4))[0]
-        base_timestamp = struct.unpack('<Q', f.read(8))[0]
-        gps_flag = struct.unpack('<I', f.read(4))[0]
+        version = struct.unpack("<I", f.read(4))[0]
+        sample_rate = struct.unpack("<I", f.read(4))[0]
+        num_channels = struct.unpack("<I", f.read(4))[0]
+        base_timestamp = struct.unpack("<Q", f.read(8))[0]
+        gps_flag = struct.unpack("<I", f.read(4))[0]
         
         print(f"文件版本: {{version}}")
         print(f"采样率: {{sample_rate}} Hz")
@@ -974,13 +974,13 @@ def load_adc_data(filename='{}'):
     
     # 构建返回字典
     data = {{
-        'timestamps_ns': timestamps,
-        'time_sec': time_sec,
-        'ch0': ch0,
-        'ch1': ch1,
-        'ch2': ch2,
-        'sample_rate': sample_rate,
-        'num_samples': len(timestamps)
+        "timestamps_ns": timestamps,
+        "time_sec": time_sec,
+        "ch0": ch0,
+        "ch1": ch1,
+        "ch2": ch2,
+        "sample_rate": sample_rate,
+        "num_samples": len(timestamps)
     }}
     
     print("✅ 数据加载完成!")
@@ -1001,37 +1001,37 @@ def plot_preview(data, duration=1.0, start_time=0.0):
     """绘制数据预览"""
     
     # 计算时间范围
-    mask = (data['time_sec'] >= start_time) & (data['time_sec'] <= start_time + duration)
+    mask = (data["time_sec"] >= start_time) & (data["time_sec"] <= start_time + duration)
     
     if not np.any(mask):
         print(f"警告: 在时间范围 {start_time}-{start_time + duration} 秒内没有数据")
         return
     
-    time_subset = data['time_sec'][mask]
-    ch0_subset = data['ch0'][mask]
-    ch1_subset = data['ch1'][mask]
-    ch2_subset = data['ch2'][mask]
+    time_subset = data["time_sec"][mask]
+    ch0_subset = data["ch0"][mask]
+    ch1_subset = data["ch1"][mask]
+    ch2_subset = data["ch2"][mask]
     
     fig, axes = plt.subplots(3, 1, figsize=(12, 10))
-    fig.suptitle(f'ADC数据预览 ({start_time:.1f}-{start_time + duration:.1f} 秒)')
+    fig.suptitle(f"ADC数据预览 ({start_time:.1f}-{start_time + duration:.1f} 秒)")
     
     # 通道0
-    axes[0].plot(time_subset, ch0_subset, 'b-', linewidth=0.5)
-    axes[0].set_title('通道 0')
-    axes[0].set_ylabel('ADC值')
+    axes[0].plot(time_subset, ch0_subset, "b-", linewidth=0.5)
+    axes[0].set_title("通道 0")
+    axes[0].set_ylabel("ADC值")
     axes[0].grid(True)
     
     # 通道1
-    axes[1].plot(time_subset, ch1_subset, 'r-', linewidth=0.5)
-    axes[1].set_title('通道 1')
-    axes[1].set_ylabel('ADC值')
+    axes[1].plot(time_subset, ch1_subset, "r-", linewidth=0.5)
+    axes[1].set_title("通道 1")
+    axes[1].set_ylabel("ADC值")
     axes[1].grid(True)
     
     # 通道2
-    axes[2].plot(time_subset, ch2_subset, 'g-', linewidth=0.5)
-    axes[2].set_title('通道 2')
-    axes[2].set_xlabel('时间 (秒)')
-    axes[2].set_ylabel('ADC值')
+    axes[2].plot(time_subset, ch2_subset, "g-", linewidth=0.5)
+    axes[2].set_title("通道 2")
+    axes[2].set_xlabel("时间 (秒)")
+    axes[2].set_ylabel("ADC值")
     axes[2].grid(True)
     
     plt.tight_layout()
@@ -1041,10 +1041,10 @@ def plot_preview(data, duration=1.0, start_time=0.0):
     
     fn generate_python_script_part3(&self) -> String {
         r#"
-def fft_analysis(data, channel='ch0', max_freq=None):
+def fft_analysis(data, channel="ch0", max_freq=None):
     """频谱分析"""
     signal = data[channel]
-    sample_rate = data['sample_rate']
+    sample_rate = data["sample_rate"]
     
     # 计算FFT
     Y = np.fft.fft(signal)
@@ -1061,30 +1061,30 @@ def fft_analysis(data, channel='ch0', max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f'{channel.upper()} 频谱分析')
-    plt.xlabel('频率 (Hz)')
-    plt.ylabel('幅度')
+    plt.title(f"{channel.upper()} 频谱分析")
+    plt.xlabel("频率 (Hz)")
+    plt.ylabel("幅度")
     plt.grid(True)
     plt.show()
     
     return positive_freqs, magnitude
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # 使用示例
     print("加载ADC数据...")
     data = load_adc_data()
     
-    print("\n绘制数据预览...")
+    print("\\n绘制数据预览...")
     plot_preview(data)
     
-    print("\n进行频谱分析...")
-    freqs, mag = fft_analysis(data, 'ch0', max_freq=50000)  # 分析到50kHz
+    print("\\n进行频谱分析...")
+    freqs, mag = fft_analysis(data, "ch0", max_freq=50000)  # 分析到50kHz
     
-    print("\n数据访问示例:")
-    print("data['ch0']     - 通道0数据")
-    print("data['time_sec'] - 时间戳(秒)")
+    print("\\n数据访问示例:")
+    print("data[\"ch0\"]     - 通道0数据")
+    print("data[\"time_sec\"] - 时间戳(秒)")
     print("plot_preview(data) - 绘制预览")
-    print("fft_analysis(data, 'ch1') - 频谱分析")
+    print("fft_analysis(data, \"ch1\") - 频谱分析")
 "#.to_string()
     }
 }
@@ -1270,10 +1270,10 @@ impl CsvConverter {
     
     fn generate_python_script_part3(&self) -> String {
         r#"
-def fft_analysis(data, channel='ch0', max_freq=None):
+def fft_analysis(data, channel="ch0", max_freq=None):
     """频谱分析"""
     signal = data[channel]
-    sample_rate = data['sample_rate']
+    sample_rate = data["sample_rate"]
     
     # 计算FFT
     Y = np.fft.fft(signal)
@@ -1290,15 +1290,15 @@ def fft_analysis(data, channel='ch0', max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f'{channel.upper()} 频谱分析')
-    plt.xlabel('频率 (Hz)')
-    plt.ylabel('幅度')
+    plt.title(f"{channel.upper()} 频谱分析")
+    plt.xlabel("频率 (Hz)")
+    plt.ylabel("幅度")
     plt.grid(True)
     plt.show()
     
     return positive_freqs, magnitude
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # 使用示例
     print("加载ADC数据...")
     data = load_adc_data()
@@ -1307,13 +1307,13 @@ if __name__ == '__main__':
     plot_preview(data)
     
     print("\\n进行频谱分析...")
-    freqs, mag = fft_analysis(data, 'ch0', max_freq=50000)  # 分析到50kHz
+    freqs, mag = fft_analysis(data, "ch0", max_freq=50000)  # 分析到50kHz
     
     print("\\n数据访问示例:")
-    print("data['ch0']     - 通道0数据")
-    print("data['time_sec'] - 时间戳(秒)")
+    print("data[\"ch0\"]     - 通道0数据")
+    print("data[\"time_sec\"] - 时间戳(秒)")
     print("plot_preview(data) - 绘制预览")
-    print("fft_analysis(data, 'ch1') - 频谱分析")
+    print("fft_analysis(data, \"ch1\") - 频谱分析")
 "#.to_string()
     }
 }
@@ -1440,10 +1440,10 @@ impl CsvConverter {
     
     fn generate_python_script_part3(&self) -> String {
         r#"
-def fft_analysis(data, channel='ch0', max_freq=None):
+def fft_analysis(data, channel="ch0", max_freq=None):
     """频谱分析"""
     signal = data[channel]
-    sample_rate = data['sample_rate']
+    sample_rate = data["sample_rate"]
     
     # 计算FFT
     Y = np.fft.fft(signal)
@@ -1460,15 +1460,15 @@ def fft_analysis(data, channel='ch0', max_freq=None):
     
     plt.figure(figsize=(12, 6))
     plt.plot(positive_freqs, magnitude)
-    plt.title(f'{channel.upper()} 频谱分析')
-    plt.xlabel('频率 (Hz)')
-    plt.ylabel('幅度')
+    plt.title(f"{channel.upper()} 频谱分析")
+    plt.xlabel("频率 (Hz)")
+    plt.ylabel("幅度")
     plt.grid(True)
     plt.show()
     
     return positive_freqs, magnitude
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     # 使用示例
     print("加载ADC数据...")
     data = load_adc_data()
@@ -1477,13 +1477,13 @@ if __name__ == '__main__':
     plot_preview(data)
     
     print("\\n进行频谱分析...")
-    freqs, mag = fft_analysis(data, 'ch0', max_freq=50000)  # 分析到50kHz
+    freqs, mag = fft_analysis(data, "ch0", max_freq=50000)  # 分析到50kHz
     
     print("\\n数据访问示例:")
-    print("data['ch0']     - 通道0数据")
-    print("data['time_sec'] - 时间戳(秒)")
+    print("data[\"ch0\"]     - 通道0数据")
+    print("data[\"time_sec\"] - 时间戳(秒)")
     print("plot_preview(data) - 绘制预览")
-    print("fft_analysis(data, 'ch1') - 频谱分析")
+    print("fft_analysis(data, \"ch1\") - 频谱分析")
 "#.to_string()
     }
 }
@@ -1767,6 +1767,153 @@ convert_to_mat73();
     }
 }
 
+impl CsvConverter {
+    fn generate_matlab_script(&self, bin_file: &str) -> String {
+        format!(r#"function data = load_adc_data()
+%% 加载AD7982 ADC数据
+%% 文件: {}
+%% 生成时间: {}
+
+fprintf('正在加载ADC数据...\n');
+
+% 打开二进制文件
+fid = fopen('{}', 'rb');
+if fid == -1
+    error('无法打开文件: {}');
+end
+
+try
+    % 读取文件头 (32字节)
+    magic = fread(fid, 8, 'char=>char')';
+    if ~strcmp(magic, 'ADC_DATA')
+        error('文件格式错误: 魔数不匹配');
+    end
+    
+    version = fread(fid, 1, 'uint32');
+    sample_rate = fread(fid, 1, 'uint32');
+    num_channels = fread(fid, 1, 'uint32');
+    base_timestamp = fread(fid, 1, 'uint64');
+    gps_flag = fread(fid, 1, 'uint32');
+    
+    fprintf('文件版本: %d\n', version);
+    fprintf('采样率: %d Hz\n', sample_rate);
+    fprintf('通道数: %d\n', num_channels);
+    fprintf('GPS数据: %s\n', if gps_flag, 'Yes', 'No');
+    
+    % 计算数据记录数
+    current_pos = ftell(fid);
+    fseek(fid, 0, 'eof');
+    file_size = ftell(fid);
+    fseek(fid, current_pos, 'bof');
+    
+    record_size = 20; % 8字节时间戳 + 3*4字节ADC
+    num_records = (file_size - current_pos) / record_size;
+    
+    fprintf('数据记录数: %d\n', num_records);
+    
+    % 预分配数组
+    timestamps = zeros(num_records, 1, 'uint64');
+    ch0 = zeros(num_records, 1, 'uint32');
+    ch1 = zeros(num_records, 1, 'uint32');
+    ch2 = zeros(num_records, 1, 'uint32');
+    
+    % 批量读取数据
+    batch_size = 100000;
+    for i = 1:batch_size:num_records
+        end_idx = min(i + batch_size - 1, num_records);
+        batch_count = end_idx - i + 1;
+        
+        % 读取批次数据
+        raw_data = fread(fid, batch_count * 5, 'uint32');
+        if length(raw_data) < batch_count * 5
+            warning('数据读取不完整');
+            break;
+        end
+        
+        % 重新整形数据
+        raw_data = reshape(raw_data, 5, batch_count)';
+        
+        % 分离时间戳和ADC数据
+        timestamps(i:end_idx) = raw_data(:, 1) + raw_data(:, 2) * 2^32;
+        ch0(i:end_idx) = raw_data(:, 3);
+        ch1(i:end_idx) = raw_data(:, 4);
+        ch2(i:end_idx) = raw_data(:, 5);
+        
+        if mod(i, 500000) == 1
+            fprintf('已读取: %.1f%%\n', (end_idx/num_records)*100);
+        end
+    end
+    
+    fclose(fid);
+    
+    % 转换时间戳为相对时间(秒)
+    time_sec = double(timestamps - timestamps(1)) / 1e9;
+    
+    % 构建返回结构
+    data.timestamps_ns = timestamps;
+    data.time_sec = time_sec;
+    data.ch0 = ch0;
+    data.ch1 = ch1;
+    data.ch2 = ch2;
+    data.sample_rate = sample_rate;
+    data.num_samples = length(timestamps);
+    
+    fprintf('✅ 数据加载完成!\n');
+    fprintf('📊 样本数: %d\n', data.num_samples);
+    fprintf('⏱️  时长: %.2f 秒\n', time_sec(end));
+    
+catch ME
+    if fid ~= -1
+        fclose(fid);
+    end
+    rethrow(ME);
+end
+
+end
+
+%% 使用示例:
+%% data = load_adc_data();
+%% plot(data.time_sec, double(data.ch0));
+%% title('Channel 0 ADC Data');
+%% xlabel('Time (seconds)');
+%% ylabel('ADC Value');
+"#, 
+            bin_file,
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            bin_file,
+            bin_file
+        )
+    }
+    
+    fn generate_python_script(&self, bin_file: &str) -> String {
+        let part1 = self.generate_python_script_part1(bin_file);
+        let part2 = self.generate_python_script_part2();
+        let part3 = self.generate_python_script_part3();
+        
+        format!("{}{}{}", part1, part2, part3)
+    }
+    
+    fn generate_python_script_part1(&self, bin_file: &str) -> String {
+        format!(r#"#!/usr/bin/env python3
+"""
+AD7982 ADC数据加载器
+文件: {}
+生成时间: {}
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+import struct
+from pathlib import Path
+
+def load_adc_data(filename="{}"):
+    """加载AD7982 ADC二进制数据
+        println!("   💡 请在MATLAB中运行脚本完成转换");
+        
+        Ok(())
+    }
+}
+
 // 二进制文件读取器（内存映射）
 struct BinaryReader {
     mmap: memmap2::Mmap,
@@ -1918,5 +2065,239 @@ impl GpsCache {
         ]);
         offset += 8;
         
+        let latitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let longitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let altitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let speed = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let heading = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let satellites = chunk[offset];
+        offset += 1;
+        
+        let hdop = f32::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3]
+        ]);
+        offset += 4;
+        
+        let fix_quality = chunk[offset];
+        offset += 1;
+        
+        let valid = chunk[offset];
+        
+        Ok(GpsData {
+            timestamp_ns,
+            gps_time,
+            latitude,
+            longitude,
+            altitude,
+            speed,
+            heading,
+            satellites,
+            hdop,
+            fix_quality,
+            valid,
+        })
+    }
+}
+
+// 数据块结构
+struct DataChunk {
+    channel_id: usize,
+    start_sample: u64,
+    samples: Vec<u32>,
+}
+
+// SIMD优化的样本转换函数
+fn convert_samples_simd(data:
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7],
+            chunk[offset+8], chunk[offset+9], chunk[offset+10], chunk[offset+11],
+            chunk[offset+12], chunk[offset+13], chunk[offset+14], chunk[offset+15]
+        ]);
+        offset += 16;
+        
+        let gps_time = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let latitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let longitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let altitude = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let speed = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let heading = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
+        let satellites = chunk[offset];
+        offset += 1;
+        
+        let hdop = f32::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3]
+        ]);
+        offset += 4;
+        
+        let fix_quality = chunk[offset];
+        offset += 1;
+        
+        let valid = chunk[offset];
+        
+        Ok(GpsData {
+            timestamp_ns,
+            gps_time,
+            latitude,
+            longitude,
+            altitude,
+            speed,
+            heading,
+            satellites,
+            hdop,
+            fix_quality,
+            valid,
+        })
+    }
+}
+
+// 数据块结构
+struct DataChunk {
+    channel_id: usize,
+    start_sample: u64,
+    samples: Vec<u32>,
+}
+
+// SIMD优化的样本转换函数
+fn convert_samples_simd(data:
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7],
+            chunk[offset+8], chunk[offset+9], chunk[offset+10], chunk[offset+11],
+            chunk[offset+12], chunk[offset+13], chunk[offset+14], chunk[offset+15]
+        ]);
+        offset += 16;
+        
+        let gps_time = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8
+                let chunk = &buffer[start..end];
+                if let Ok(gps_data) = self.parse_gps_chunk(chunk) {
+                    self.data.push(gps_data);
+                }
+            }
+        }
+        
+        self.current_file_offset += (records_read * gps_record_size) as u64;
+        
+        if bytes_read < buffer.len() {
+            self.eof_reached = true;
+        }
+        
+        println!("📍 GPS缓存加载: {} 条记录", self.data.len());
+        Ok(())
+    }
+    
+    // 获取当前GPS数据，如果时间戳匹配则推进索引
+    fn get_gps_for_timestamp(&mut self, timestamp_ns: u128) -> Result<Option<&GpsData>> {
+        // 检查是否需要加载新的缓存批次
+        if self.current_index >= self.data.len() && !self.eof_reached {
+            self.load_next_batch()?;
+        }
+        
+        // 检查当前GPS数据是否匹配
+        if self.current_index < self.data.len() {
+            let current_gps = &self.data[self.current_index];
+            if current_gps.timestamp_ns == timestamp_ns {
+                self.current_index += 1;
+                return Ok(Some(current_gps));
+            }
+            // 如果ADC时间戳超前，跳过过期的GPS数据
+            while self.current_index < self.data.len() && 
+                  self.data[self.current_index].timestamp_ns < timestamp_ns {
+                self.current_index += 1;
+            }
+            
+            // 再次检查是否匹配
+            if self.current_index < self.data.len() && 
+               self.data[self.current_index].timestamp_ns == timestamp_ns {
+                self.current_index += 1;
+                return Ok(Some(&self.data[self.current_index - 1]));
+            }
+        }
+        
+        Ok(None)
+    }
+    
+    fn parse_gps_chunk(&self, chunk: &[u8]) -> Result<GpsData> {
+        if chunk.len() < 71 {
+            return Err(anyhow::anyhow!("GPS数据块大小不足"));
+        }
+        
+        let mut offset = 0;
+        
+        let timestamp_ns = u128::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7],
+            chunk[offset+8], chunk[offset+9], chunk[offset+10], chunk[offset+11],
+            chunk[offset+12], chunk[offset+13], chunk[offset+14], chunk[offset+15]
+        ]);
+        offset += 16;
+        
+        let gps_time = f64::from_le_bytes([
+            chunk[offset], chunk[offset+1], chunk[offset+2], chunk[offset+3],
+            chunk[offset+4], chunk[offset+5], chunk[offset+6], chunk[offset+7]
+        ]);
+        offset += 8;
+        
         let latitude = f
+
+
+
+
 
