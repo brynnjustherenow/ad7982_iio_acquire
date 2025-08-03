@@ -3,7 +3,7 @@ use anyhow::Result;
 use chrono::Local;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use std::{thread, time};
+use std::{thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::fs::{OpenOptions, File};
 use std::io::{Write, Seek, SeekFrom, Read};
@@ -1147,28 +1147,28 @@ struct GpsPacket {
 }
 
 impl GpsPacket {
-    // 包含序列号的序列化（71字节）
-    fn to_bytes_with_sequence(&self) -> [u8; 71] {
-        let mut bytes = [0u8; 71];
+    // 包含序列号的序列化（79字节：8字节序列号 + 71字节GPS数据）
+    fn to_bytes_with_sequence(&self) -> [u8; 79] {
+        let mut bytes = [0u8; 79];
         
         // 序列号 (8字节)
         bytes[0..8].copy_from_slice(&self.sequence.to_le_bytes());
         
-        // GPS数据 (63字节)
+        // GPS数据 (71字节)
         let gps_bytes = self.data.to_bytes();
-        bytes[8..71].copy_from_slice(&gps_bytes);
+        bytes[8..79].copy_from_slice(&gps_bytes);
         
         bytes
     }
     
-    fn from_bytes_with_sequence(bytes: &[u8; 71]) -> Self {
+    fn from_bytes_with_sequence(bytes: &[u8; 79]) -> Self {
         let sequence = u64::from_le_bytes([
             bytes[0], bytes[1], bytes[2], bytes[3],
             bytes[4], bytes[5], bytes[6], bytes[7]
         ]);
         
-        let mut gps_bytes = [0u8; 63];
-        gps_bytes.copy_from_slice(&bytes[8..71]);
+        let mut gps_bytes = [0u8; 71];
+        gps_bytes.copy_from_slice(&bytes[8..79]);
         let data = GpsData::from_bytes(&gps_bytes);
         
         Self { data, sequence }
