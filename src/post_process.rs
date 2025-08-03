@@ -481,12 +481,11 @@ impl CsvConverter {
     fn parallel_convert_and_write(
         &self,
         csv_writer: &mut csv::Writer<BufWriter<File>>,
-        base_timestamp_ns: u128,
         include_gps: bool,
     ) -> Result<()> {
         let (chunk_sender, chunk_receiver) = mpsc::channel::<Vec<DataChunk>>();
         let (csv_sender, csv_receiver) = mpsc::channel::<Vec<(u64, [u32; 3])>>();
-        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
         // 启动并行读取线程
         let readers_handle = self.spawn_parallel_readers(chunk_sender)?;
         
@@ -1269,11 +1268,10 @@ impl CsvConverter {
     fn parallel_convert_compact_csv(
         &self,
         csv_writer: &mut csv::Writer<BufWriter<File>>,
-        base_timestamp_ns: u128,
         include_gps: bool,
     ) -> Result<()> {
         // 复用现有的并行转换逻辑，但使用紧凑格式
-        self.parallel_convert_and_write(csv_writer, base_timestamp_ns, include_gps)
+        self.parallel_convert_and_write(csv_writer,  include_gps)
     }
     
     fn parallel_convert_matlab_binary(
