@@ -798,28 +798,84 @@ impl TerminalUI {
     }
 }
 
+// 输出格式选项
+#[derive(Debug, Clone)]
+enum OutputFormat {
+    FullCsv,        // 完整CSV格式
+    CompactCsv,     // 紧凑CSV格式
+    MatlabBinary,   // MATLAB兼容二进制
+    Mat73,          // MATLAB v7.3格式
+}
+
+impl CsvConverter {
+    fn convert_with_user_choice(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
+        let format = self.select_output_format();
+        let estimated_size = self.estimate_output_size(&format, include_gps)?;
+        
+        println!("\n🚀 开始转换 (预计大小: {:.2}GB)...", estimated_size);
+        
+        match format {
+            OutputFormat::FullCsv => {
+                let output_file = format!("{}_full.csv", base_output_name);
+                self.convert_to_csv(&output_file, include_gps)?;
+            },
+            OutputFormat::CompactCsv => {
+                let output_file = format!("{}_compact.csv", base_output_name);
+                self.convert_compact_csv(&output_file, include_gps)?;
+            },
+            OutputFormat::MatlabBinary => {
+                self.convert_matlab_binary(base_output_name, include_gps)?;
+            },
+            OutputFormat::Mat73 => {
+                let output_file = format!("{}.mat", base_output_name);
+                self.convert_mat73(&output_file, include_gps)?;
+            },
+        }
+        
+        Ok(())
+    }
+    
+    fn select_output_format(&self) -> OutputFormat {
+        println!("\n📋 请选择输出格式:");
+        println!("   1. 完整CSV格式 (最大兼容性)");
+        println!("   2. 紧凑CSV格式 (减少约50%体积)");
+        println!("   3. MATLAB二进制格式 (减少约90%体积, 含脚本)");
+        println!("   4. MAT v7.3格式 (MATLAB原生, 压缩)");
+        print!("请输入选择 (1-4): ");
+        
+        use std::io::{self, Write};
+        io::stdout().flush().unwrap();
+        
+        let mut input = String::new();
+        io::stdin().read_line(&mut input).unwrap();
+        
+        match input.trim() {
+            "1" => OutputFormat::FullCsv,
+            "2" => OutputFormat::CompactCsv,
+            "3" => OutputFormat::MatlabBinary,
+            "4" => OutputFormat::Mat73,
+            _ => {
+                println!("无效选择，使用默认格式: 紧凑CSV");
+                OutputFormat::CompactCsv
+            }
+        }
+    }
+}
+
 fn main() -> Result<()> {
     TerminalUI::clear_screen();
     TerminalUI::print_header();
     
-    // 1. 扫描数据目录
+    // 1-2. 扫描和选择数据目录 (保持不变)
     println!("🔍 正在扫描数据目录...");
-    let search_paths = [
-        "/mnt/data_storage",
-        "./",
-        "/tmp",
-        "/home",
-    ];
-    
+    let search_paths = ["/mnt/data_storage", "./", "/tmp", "/home"];
     let data_dirs = DataScanner::scan_data_directories(&search_paths)?;
     
     if data_dirs.is_empty() {
         println!("❌ 没有找到任何数据目录");
-        println!("请确保数据目录名称以 'data_' 开头");
         return Ok(());
     }
     
-    // 2. 选择数据目录
     let selected_data = match TerminalUI::select_from_list(&data_dirs, "数据目录") {
         Some(index) => &data_dirs[index],
         None => {
@@ -830,11 +886,10 @@ fn main() -> Result<()> {
     
     println!("✅ 已选择数据目录: {}", selected_data.name);
     println!("   📊 原始数据: {}MB", selected_data.size_mb);
-    println!("   📄 预计CSV: {}MB", selected_data.estimated_csv_size_mb);
-    println!("   📁 路径: {}", selected_data.path);
+    println!("    路径: {}", selected_data.path);
     println!();
     
-    // 3. 选择是否包含GPS
+    // 3. 选择GPS选项
     let include_gps = if selected_data.has_gps {
         TerminalUI::confirm("是否包含GPS数据")
     } else {
@@ -842,17 +897,24 @@ fn main() -> Result<()> {
         false
     };
     
-    // 4. 扫描USB设备
+    // 4. 创建转换器并选择输出格式
+    let converter = CsvConverter::new(&selected_data.path)?;
+    let output_format = converter.select_output_format();
+    
+    // 5. 计算实际预计大小
+    let required_space_gb = converter.estimate_output_size(&output_format, include_gps)?;
+    
+    println!("\n📊 预计输出大小: {:.2}GB", required_space_gb);
+    
+    // 6-7. 扫描USB设备和选择
     println!("🔍 正在扫描USB设备...");
     let usb_devices = UsbScanner::scan_usb_devices()?;
     
     if usb_devices.is_empty() {
         println!("❌ 没有找到任何USB设备");
-        println!("请插入USB设备后重试");
         return Ok(());
     }
     
-    // 5. 选择USB设备
     let mut selected_storage = match TerminalUI::select_from_list(&usb_devices, "存储设备") {
         Some(index) => usb_devices[index].clone(),
         None => {
@@ -863,24 +925,22 @@ fn main() -> Result<()> {
     
     println!("✅ 已选择存储设备: {}", selected_storage.device);
     println!("   💾 可用空间: {:.1}GB", selected_storage.available_gb);
-    println!();
     
-    // 6. 检查空间
-    let required_space_gb = selected_data.estimated_csv_size_mb as f64 / 1024.0;
-    
+    // 8. 检查空间（使用计算得出的大小）
     if selected_storage.available_gb < required_space_gb {
         println!("❌ 存储设备空间不足");
-        println!("   需要: {:.1}GB", required_space_gb);
+        println!("   需要: {:.2}GB", required_space_gb);
         println!("   可用: {:.1}GB", selected_storage.available_gb);
         return Ok(());
     }
     
-    // 7. 确认操作
-    println!("⚠️  即将开始CSV转换:");
+    // 9. 确认操作（显示实际预计大小）
+    println!("\n⚠️  即将开始数据转换:");
     println!("   源目录: {}", selected_data.path);
     println!("   目标设备: {}", selected_storage.device);
+    println!("   输出格式: {:?}", output_format);
     println!("   包含GPS: {}", if include_gps { "是" } else { "否" });
-    println!("   预计大小: {:.1}GB", required_space_gb);
+    println!("   预计大小: {:.2}GB", required_space_gb);
     println!();
     
     if !TerminalUI::confirm("确认开始转换") {
@@ -888,9 +948,9 @@ fn main() -> Result<()> {
         return Ok(());
     }
     
-    // 8. 挂载USB设备（如果需要）
-    let output_file = if selected_storage.is_local {
-        format!("./{}.csv", selected_data.name)
+    // 10. 挂载USB设备（如果需要）
+    let output_base = if selected_storage.is_local {
+        format!("./{}", selected_data.name)
     } else {
         let mount_point = if let Some(ref mount) = selected_storage.mount_point {
             mount.clone()
@@ -900,18 +960,17 @@ fn main() -> Result<()> {
             selected_storage.mount_point = Some(mount.clone());
             mount
         };
-        format!("{}/{}.csv", mount_point, selected_data.name)
+        format!("{}/{}", mount_point, selected_data.name)
     };
     
-    // 9. 开始转换
-    let converter = CsvConverter::new(&selected_data.path)?;
-    converter.convert_to_csv(&output_file, include_gps)?;
+    // 11. 开始转换 - 让用户选择格式
+    converter.convert_with_user_choice(&output_base, include_gps)?;
     
-    // 10. 同步文件系统
+    // 12. 同步文件系统
     println!("🔄 正在同步文件系统...");
     Command::new("sync").output()?;
     
-    // 11. 清理
+    // 13. 清理
     if let Some(mount_point) = &selected_storage.mount_point {
         if mount_point.starts_with("/tmp/usb_mount_") {
             println!("🔧 正在卸载USB设备...");
@@ -923,12 +982,549 @@ fn main() -> Result<()> {
     }
     
     println!();
-    println!("🎉 CSV转换完成！");
-    println!("📄 输出文件: {}", output_file);
+    println!("🎉 数据转换完成！");
+    println!("📄 输出文件已保存到: {}", output_base);
     println!("💡 可以安全移除USB设备了");
     
     Ok(())
 }
+
+impl CsvConverter {
+    fn convert_compact_csv(&self, output_file: &str, include_gps: bool) -> Result<()> {
+        println!("🚀 启动紧凑CSV转换...");
+        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+        
+        let csv_file = File::create(output_file)?;
+        let buffered_writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, csv_file);
+        let mut csv_writer = csv::Writer::from_writer(buffered_writer);
+        
+        // 紧凑头部
+        if include_gps {
+            csv_writer.write_record(&[
+                "timestamp_ns", "ch0", "ch1", "ch2",
+                "lat", "lon", "alt", "speed", "heading", "sats", "hdop", "valid"
+            ])?;
+        } else {
+            csv_writer.write_record(&["timestamp_ns", "ch0", "ch1", "ch2"])?;
+        }
+        
+        self.parallel_convert_compact_csv(&mut csv_writer, base_timestamp_ns, include_gps)?;
+        
+        println!("✅ 紧凑CSV转换完成: {}", output_file);
+        Ok(())
+    }
+    
+    fn convert_matlab_binary(&self, base_output_name: &str, include_gps: bool) -> Result<()> {
+        println!("🚀 生成MATLAB兼容二进制格式...");
+        
+        let bin_file = format!("{}.bin", base_output_name);
+        let matlab_script = format!("{}_load.m", base_output_name);
+        let python_script = format!("{}_load.py", base_output_name);
+        let info_file = format!("{}_info.txt", base_output_name);
+        
+        let base_timestamp_ns = self.extract_base_timestamp()?;
+        println!("📅 基础时间戳: {} 纳秒", base_timestamp_ns);
+        
+        // 1. 生成二进制数据文件
+        let file = File::create(&bin_file)?;
+        let mut writer = BufWriter::with_capacity(WRITE_BUFFER_SIZE, file);
+        
+        // 写入文件头
+        writer.write_all(b"ADC_DATA")?;  // 8字节魔数
+        writer.write_all(&1u32.to_le_bytes())?;  // 版本号
+        writer.write_all(&self.sample_rate.to_le_bytes())?;  // 采样率
+        writer.write_all(&3u32.to_le_bytes())?;  // 通道数
+        writer.write_all(&base_timestamp_ns.to_le_bytes())?;  // 基础时间戳(8字节)
+        writer.write_all(&(include_gps as u32).to_le_bytes())?;  // GPS标志
+        
+        self.parallel_convert_matlab_binary(&mut writer, base_timestamp_ns, include_gps)?;
+        
+        // 2-4. 生成脚本文件
+        self.generate_all_scripts(&bin_file, &matlab_script, &python_script, &info_file, include_gps)?;
+        
+        println!("✅ MATLAB兼容文件生成完成:");
+        println!("   📁 数据文件: {}", bin_file);
+        println!("   📜 MATLAB脚本: {}", matlab_script);
+        println!("   🐍 Python脚本: {}", python_script);
+        println!("   📋 说明文件: {}", info_file);
+        
+        Ok(())
+    }
+}
+
+impl CsvConverter {
+    fn generate_all_scripts(
+        &self,
+        bin_file: &str,
+        matlab_script: &str,
+        python_script: &str,
+        info_file: &str,
+        include_gps: bool,
+    ) -> Result<()> {
+        // 生成MATLAB读取脚本
+        let matlab_content = self.generate_matlab_script(bin_file, include_gps);
+        std::fs::write(matlab_script, matlab_content)?;
+        
+        // 生成Python读取脚本
+        let python_content = self.generate_python_script(bin_file, include_gps);
+        std::fs::write(python_script, python_content)?;
+        
+        // 生成信息文件
+        let info_content = self.generate_info_file(bin_file, include_gps);
+        std::fs::write(info_file, info_content)?;
+        
+        Ok(())
+    }
+    
+    fn generate_matlab_script(&self, bin_file: &str, include_gps: bool) -> String {
+        let part1 = format!(r#"function data = load_adc_data()
+%% MATLAB ADC数据读取脚本 - 自动生成
+%% 文件: {}
+%% 时间戳精度: 纳秒
+
+    % 打开二进制文件
+    fid = fopen('{}', 'rb');
+    if fid == -1
+        error('无法打开文件: {}');
+    end
+    
+    try
+        % 读取文件头
+        magic = fread(fid, 8, 'char');
+        if ~strcmp(char(magic'), 'ADC_DATA')
+            error('无效的文件格式');
+        end
+        
+        version = fread(fid, 1, 'uint32');
+        sample_rate = fread(fid, 1, 'uint32');
+        num_channels = fread(fid, 1, 'uint32');
+        base_timestamp_ns = fread(fid, 1, 'uint64');
+        has_gps = fread(fid, 1, 'uint32');
+        
+        fprintf('文件版本: %d\n', version);
+        fprintf('采样率: %d Hz\n', sample_rate);
+        fprintf('通道数: %d\n', num_channels);
+        fprintf('基础时间戳: %d 纳秒\n', base_timestamp_ns);
+"#, bin_file, bin_file, bin_file);
+
+        let part2 = self.generate_matlab_script_part2();
+        let part3 = self.generate_matlab_script_part3();
+
+        format!("{}{}{}", part1, part2, part3)
+    }
+    
+    fn generate_matlab_script_part2(&self) -> String {
+        r#"        
+        % 读取数据 (每行: timestamp_ns(8字节) + ch0(4字节) + ch1(4字节) + ch2(4字节))
+        record_size = 8 + 4 * num_channels;  % 20字节/记录
+        
+        % 获取文件大小
+        fseek(fid, 0, 'eof');
+        file_size = ftell(fid);
+        fseek(fid, 32, 'bof');  % 跳过头部
+        
+        data_size = file_size - 32;
+        num_records = data_size / record_size;
+        
+        fprintf('预计记录数: %d\n', num_records);
+        
+        % 预分配数组
+        timestamps = zeros(num_records, 1, 'uint64');
+        ch0 = zeros(num_records, 1, 'uint32');
+        ch1 = zeros(num_records, 1, 'uint32');
+        ch2 = zeros(num_records, 1, 'uint32');
+"#.to_string()
+    }
+    
+    fn generate_matlab_script_part3(&self) -> String {
+        r#"        
+        % 批量读取数据
+        batch_size = 10000;
+        for i = 1:batch_size:num_records
+            end_idx = min(i + batch_size - 1, num_records);
+            batch_count = end_idx - i + 1;
+            
+            % 读取时间戳
+            timestamps_batch = fread(fid, batch_count, 'uint64');
+            timestamps(i:end_idx) = timestamps_batch;
+            
+            % 读取ADC数据
+            adc_data = fread(fid, [3, batch_count], 'uint32');
+            ch0(i:end_idx) = adc_data(1, :);
+            ch1(i:end_idx) = adc_data(2, :);
+            ch2(i:end_idx) = adc_data(3, :);
+        end
+        
+        fclose(fid);
+        
+        % 转换时间戳为秒（保持纳秒精度）
+        time_sec = double(timestamps) / 1e9;
+        
+        % 创建数据结构
+        data = struct();
+        data.timestamps_ns = timestamps;  % 原始纳秒时间戳
+        data.time_sec = time_sec;         % 秒时间戳
+        data.ch0 = ch0;
+        data.ch1 = ch1;
+        data.ch2 = ch2;
+        data.sample_rate = sample_rate;
+        data.base_timestamp_ns = base_timestamp_ns;
+        
+        fprintf('数据加载完成: %d 样本\n', length(ch0));
+        fprintf('时间范围: %.6f - %.6f 秒\n', time_sec(1), time_sec(end));
+        
+        % 可选：绘制数据预览
+        if nargout == 0
+            figure('Name', 'ADC数据预览');
+            
+            % 只绘制前1000个点作为预览
+            preview_count = min(1000, length(time_sec));
+            t_preview = time_sec(1:preview_count);
+            
+            subplot(3,1,1);
+            plot(t_preview, double(ch0(1:preview_count)));
+            title('Channel 0'); ylabel('ADC值'); grid on;
+            
+            subplot(3,1,2);
+            plot(t_preview, double(ch1(1:preview_count)));
+            title('Channel 1'); ylabel('ADC值'); grid on;
+            
+            subplot(3,1,3);
+            plot(t_preview, double(ch2(1:preview_count)));
+            title('Channel 2'); ylabel('ADC值'); grid on;
+            xlabel('时间 (秒)');
+        end
+        
+    catch ME
+        if fid ~= -1
+            fclose(fid);
+        end
+        rethrow(ME);
+    end
+end
+
+%% 使用示例:
+%% data = load_adc_data();
+%% plot(data.time_sec, double(data.ch0));
+%% 
+%% 频谱分析示例:
+%% Y = fft(double(data.ch0));
+%% f = (0:length(Y)-1) * data.sample_rate / length(Y);
+%% plot(f(1:end/2), abs(Y(1:end/2)));
+"#.to_string()
+    }
+}
+
+impl CsvConverter {
+    fn generate_python_script(&self, bin_file: &str, include_gps: bool) -> String {
+        let part1 = format!(r#"#!/usr/bin/env python3
+"""
+Python ADC数据读取脚本 - 自动生成
+文件: {}
+时间戳精度: 纳秒
+"""
+
+import numpy as np
+import struct
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+def load_adc_data(filename='{}'):
+    """加载ADC二进制数据文件"""
+    
+    with open(filename, 'rb') as f:
+        # 读取文件头
+        magic = f.read(8)
+        if magic != b'ADC_DATA':
+            raise ValueError('无效的文件格式')
+        
+        version = struct.unpack('<I', f.read(4))[0]
+        sample_rate = struct.unpack('<I', f.read(4))[0]
+        num_channels = struct.unpack('<I', f.read(4))[0]
+        base_timestamp_ns = struct.unpack('<Q', f.read(8))[0]
+        has_gps = struct.unpack('<I', f.read(4))[0]
+        
+        print(f'文件版本: {{version}}')
+        print(f'采样率: {{sample_rate}} Hz')
+        print(f'通道数: {{num_channels}}')
+        print(f'基础时间戳: {{base_timestamp_ns}} 纳秒')
+"#, bin_file, bin_file);
+
+        let part2 = r#"        
+        # 计算数据大小
+        f.seek(0, 2)  # 移到文件末尾
+        file_size = f.tell()
+        f.seek(32)    # 跳过32字节头部
+        
+        data_size = file_size - 32
+        record_size = 8 + 4 * num_channels  # 20字节/记录
+        num_records = data_size // record_size
+        
+        print(f'预计记录数: {num_records}')
+        
+        # 批量读取数据
+        batch_size = 100000
+        timestamps = []
+        ch0_data = []
+        ch1_data = []
+        ch2_data = []
+        
+        for i in range(0, num_records, batch_size):
+            batch_count = min(batch_size, num_records - i)
+            
+            # 读取批量数据
+            batch_data = f.read(batch_count * record_size)
+            
+            # 解析数据
+            for j in range(batch_count):
+                offset = j * record_size
+                timestamp = struct.unpack('<Q', batch_data[offset:offset+8])[0]
+                ch0 = struct.unpack('<I', batch_data[offset+8:offset+12])[0]
+                ch1 = struct.unpack('<I', batch_data[offset+12:offset+16])[0]
+                ch2 = struct.unpack('<I', batch_data[offset+16:offset+20])[0]
+                
+                timestamps.append(timestamp)
+                ch0_data.append(ch0)
+                ch1_data.append(ch1)
+                ch2_data.append(ch2)
+            
+            if (i + batch_count) % 500000 == 0:
+                print(f'已读取: {i + batch_count} / {num_records} 样本')
+"#;
+
+        format!("{}{}", part1, part2)
+    }
+}
+
+impl CsvConverter {
+    fn generate_python_script_part2(&self) -> String {
+        r#"    
+    # 转换为numpy数组
+    timestamps = np.array(timestamps, dtype=np.uint64)
+    ch0_data = np.array(ch0_data, dtype=np.uint32)
+    ch1_data = np.array(ch1_data, dtype=np.uint32)
+    ch2_data = np.array(ch2_data, dtype=np.uint32)
+    
+    # 转换时间戳为秒
+    time_sec = timestamps.astype(np.float64) / 1e9
+    
+    # 创建数据字典
+    data = {
+        'timestamps_ns': timestamps,
+        'time_sec': time_sec,
+        'ch0': ch0_data,
+        'ch1': ch1_data,
+        'ch2': ch2_data,
+        'sample_rate': sample_rate,
+        'base_timestamp_ns': base_timestamp_ns
+    }
+    
+    print(f'数据加载完成: {len(ch0_data)} 样本')
+    print(f'时间范围: {time_sec[0]:.6f} - {time_sec[-1]:.6f} 秒')
+    
+    return data
+
+def plot_preview(data, max_points=1000):
+    """绘制数据预览"""
+    preview_count = min(max_points, len(data['time_sec']))
+    t = data['time_sec'][:preview_count]
+    
+    fig, axes = plt.subplots(3, 1, figsize=(12, 8))
+    fig.suptitle('ADC数据预览')
+    
+    axes[0].plot(t, data['ch0'][:preview_count])
+    axes[0].set_title('Channel 0')
+    axes[0].set_ylabel('ADC值')
+    axes[0].grid(True)
+    
+    axes[1].plot(t, data['ch1'][:preview_count])
+    axes[1].set_title('Channel 1')
+    axes[1].set_ylabel('ADC值')
+    axes[1].grid(True)
+    
+    axes[2].plot(t, data['ch2'][:preview_count])
+    axes[2].set_title('Channel 2')
+    axes[2].set_ylabel('ADC值')
+    axes[2].set_xlabel('时间 (秒)')
+    axes[2].grid(True)
+    
+    plt.tight_layout()
+    plt.show()
+"#.to_string()
+    }
+    
+    fn generate_python_script_part3(&self) -> String {
+        r#"
+def fft_analysis(data, channel='ch0', max_freq=None):
+    """频谱分析"""
+    signal = data[channel]
+    sample_rate = data['sample_rate']
+    
+    # 计算FFT
+    Y = np.fft.fft(signal)
+    freqs = np.fft.fftfreq(len(signal), 1/sample_rate)
+    
+    # 只取正频率部分
+    positive_freqs = freqs[:len(freqs)//2]
+    magnitude = np.abs(Y[:len(Y)//2])
+    
+    if max_freq:
+        mask = positive_freqs <= max_freq
+        positive_freqs = positive_freqs[mask]
+        magnitude = magnitude[mask]
+    
+    plt.figure(figsize=(12, 6))
+    plt.plot(positive_freqs, magnitude)
+    plt.title(f'{channel.upper()} 频谱分析')
+    plt.xlabel('频率 (Hz)')
+    plt.ylabel('幅度')
+    plt.grid(True)
+    plt.show()
+    
+    return positive_freqs, magnitude
+
+if __name__ == '__main__':
+    # 使用示例
+    print("加载ADC数据...")
+    data = load_adc_data()
+    
+    print("\\n绘制数据预览...")
+    plot_preview(data)
+    
+    print("\\n进行频谱分析...")
+    freqs, mag = fft_analysis(data, 'ch0', max_freq=50000)  # 分析到50kHz
+    
+    print("\\n数据访问示例:")
+    print("data['ch0']     - 通道0数据")
+    print("data['time_sec'] - 时间戳(秒)")
+    print("plot_preview(data) - 绘制预览")
+    print("fft_analysis(data, 'ch1') - 频谱分析")
+"#.to_string()
+    }
+}
+
+impl CsvConverter {
+    fn generate_info_file(&self, bin_file: &str, include_gps: bool) -> String {
+        format!(r#"AD7982 ADC数据文件信息
+========================
+
+文件名: {}
+生成时间: {}
+数据格式: MATLAB兼容二进制格式
+
+文件结构:
+---------
+头部 (32字节):
+  - 魔数: "ADC_DATA" (8字节)
+  - 版本: 1 (4字节, uint32)
+  - 采样率: {} Hz (4字节, uint32)
+  - 通道数: 3 (4字节, uint32)
+  - 基础时间戳: {} 纳秒 (8字节, uint64)
+  - GPS标志: {} (4字节, uint32)
+
+数据部分 (每记录20字节):
+  - 时间戳: 8字节 (uint64, 纳秒)
+  - 通道0: 4字节 (uint32, ADC值)
+  - 通道1: 4字节 (uint32, ADC值)
+  - 通道2: 4字节 (uint32, ADC值)
+
+使用方法:
+---------
+MATLAB: 
+  >> data = load_adc_data();
+  >> plot(data.time_sec, double(data.ch0));
+
+Python:
+  >>> data = load_adc_data()
+  >>> plot_preview(data)
+  >>> fft_analysis(data, 'ch0')
+
+数据特征:
+---------
+- 采样率: {} MSPS (每通道)
+- 总采样率: {} MSPS
+- 数据精度: 18位 (AD7982)
+- 时间戳精度: 纳秒级
+- 文件大小: 约 {}MB/分钟
+
+注意事项:
+---------
+1. 时间戳为绝对时间(纳秒)，可转换为相对时间
+2. ADC值为原始数字量，需要根据参考电压转换为实际电压
+3. 建议使用SSD存储以获得最佳性能
+4. 大文件建议分批处理以节省内存
+
+技术支持:
+---------
+项目: AD7982 IIO采集系统
+版本: {}
+"#, 
+            bin_file,
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S"),
+            self.sample_rate,
+            chrono::Local::now().timestamp_nanos(),
+            if include_gps { "是" } else { "否" },
+            self.sample_rate as f64 / 1_000_000.0,
+            (self.sample_rate * 3) as f64 / 1_000_000.0,
+            (self.sample_rate * 3 * 20) as f64 / 1_000_000.0 * 60.0 / 1_000_000.0,
+            env!("CARGO_PKG_VERSION")
+        )
+    }
+}
+
+impl CsvConverter {
+    fn estimate_output_size(&self, format: &OutputFormat, include_gps: bool) -> Result<f64> {
+        // 计算总样本数
+        let ch0_path = format!("{}/ch0_1msps_data.bin", self.data_dir);
+        let file_size = std::fs::metadata(&ch0_path)?.len();
+        let samples_per_channel = file_size / self.bytes_per_sample as u64;
+        
+        let size_gb = match format {
+            OutputFormat::FullCsv => {
+                // 完整CSV: timestamp_iso,timestamp_ns,ch0,ch1,ch2[,gps_fields]
+                let base_record_size = if include_gps {
+                    120  // 包含GPS字段的完整记录
+                } else {
+                    80   // 基础记录大小
+                };
+                (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::CompactCsv => {
+                // 紧凑CSV: timestamp_ns,ch0,ch1,ch2[,gps_fields]
+                let base_record_size = if include_gps {
+                    90   // 紧凑格式含GPS
+                } else {
+                    50   // 紧凑格式基础
+                };
+                (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::MatlabBinary => {
+                // 二进制: 8字节时间戳 + 3*4字节ADC = 20字节/样本
+                let record_size = 20u64;
+                let data_size = samples_per_channel * record_size;
+                let header_size = 32u64;
+                (data_size + header_size) as f64 / 1024.0 / 1024.0 / 1024.0
+            },
+            OutputFormat::Mat73 => {
+                // MAT v7.3格式，包含压缩
+                let uncompressed_size = samples_per_channel * 20;
+                let compression_ratio = 0.6; // 约60%压缩率
+                (uncompressed_size as f64 * compression_ratio) / 1024.0 / 1024.0 / 1024.0
+            }
+        };
+        
+        Ok(size_gb)
+    }
+}
+
+
+
+
+
+
+
 
 
 
