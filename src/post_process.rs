@@ -1327,7 +1327,7 @@ impl CsvConverter {
         let samples_per_channel = file_size / self.bytes_per_sample as u64;
         
         let size_gb = match format {
-            OutputFormat::FullCsv => {
+            OutputFormat::FullCsv | OutputFormat::ParallelFullCsv => {
                 // 完整CSV: timestamp_iso,timestamp_ns,ch0,ch1,ch2[,gps_fields]
                 let base_record_size = if include_gps {
                     120  // 包含GPS字段的完整记录
@@ -1336,7 +1336,7 @@ impl CsvConverter {
                 };
                 (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
             },
-            OutputFormat::CompactCsv => {
+            OutputFormat::CompactCsv | OutputFormat::ParallelCompactCsv => {
                 // 紧凑CSV: timestamp_ns,ch0,ch1,ch2[,gps_fields]
                 let base_record_size = if include_gps {
                     90   // 紧凑格式含GPS
@@ -1785,24 +1785,6 @@ fn main() -> Result<()> {
 }
 
 impl CsvConverter {
-    fn generate_all_scripts(
-        &self,
-        bin_file: &str,
-        matlab_script: &str,
-        python_script: &str,
-        info_file: &str,
-        include_gps: bool,
-    ) -> Result<()> {
-
-        // 生成信息文件
-        let info_content = self.generate_info_file(bin_file, include_gps);
-        std::fs::write(info_file, info_content)?;
-        
-        Ok(())
-    }
-}
- 
-impl CsvConverter {
     fn generate_info_file(&self, bin_file: &str, include_gps: bool) -> String {
         format!(r#"AD7982 ADC数据文件信息
 ========================
@@ -1879,7 +1861,7 @@ impl CsvConverter {
         let samples_per_channel = file_size / self.bytes_per_sample as u64;
         
         let size_gb = match format {
-            OutputFormat::FullCsv => {
+            OutputFormat::FullCsv | OutputFormat::ParallelFullCsv => {
                 // 完整CSV: timestamp_iso,timestamp_ns,ch0,ch1,ch2[,gps_fields]
                 let base_record_size = if include_gps {
                     120  // 包含GPS字段的完整记录
@@ -1888,7 +1870,7 @@ impl CsvConverter {
                 };
                 (samples_per_channel * base_record_size as u64) as f64 / 1024.0 / 1024.0 / 1024.0
             },
-            OutputFormat::CompactCsv => {
+            OutputFormat::CompactCsv | OutputFormat::ParallelCompactCsv => {
                 // 紧凑CSV: timestamp_ns,ch0,ch1,ch2[,gps_fields]
                 let base_record_size = if include_gps {
                     90   // 紧凑格式含GPS
