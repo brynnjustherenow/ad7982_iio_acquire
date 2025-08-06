@@ -1489,14 +1489,15 @@ fn main() -> Result<()> {
         println!("   - {}/ch2_1msps_data.bin (10kHz正弦波)", data_dir);
         println!("   - {}/gps_data.bin (北京移动轨迹)", data_dir);
         println!("   - {}/metadata.json (采集元数据)", data_dir);
-    } 
-       
+          let pwm_controller = PWMController::new(SAMPLES_PER_SECOND/5);
+          pwm_controller.setup_pwm_channel(0, 0)
+    } else {
         // 真实硬件模式的PWM配置
         let pwm_controller = PWMController::new(SAMPLES_PER_SECOND/5);
         pwm_controller.setup_all_channels()?;
         pwm_controller.enable_all_channels()?;
         println!("🔧 PWM硬件定时采集已启动，按Ctrl+C停止...");
-  
+    }
     
     // 性能监控循环
     performance_monitor_thread(stats.clone(), data_dir.clone(), start_time);
