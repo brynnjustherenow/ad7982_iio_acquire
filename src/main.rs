@@ -44,7 +44,7 @@ pub struct DataPacket {
 }
 
 // IIO设备路径配置
-const IIO_DEVICE_PATHS: [&str] = if TEST_MODE {
+const IIO_DEVICE_PATHS: [&str; 1] = if TEST_MODE {
     ["test_device0", "test_device1", "test_device2"]  // 测试模式
 } else {
     ["iio:device0"]     // 实际IIO设备//, "iio:device1", "iio:device2"
