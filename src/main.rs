@@ -47,7 +47,7 @@ pub struct DataPacket {
 const IIO_DEVICE_PATHS: [&str; 3] = if TEST_MODE {
     ["test_device0", "test_device1", "test_device2"]  // 测试模式
 } else {
-    ["iio:device0", "iio:device1", "iio:device2"]     // 实际IIO设备
+    ["iio:device0"]     // 实际IIO设备//, "iio:device1", "iio:device2"
 };
 
 // IIO操作函数
@@ -531,8 +531,8 @@ fn sysfs_acquisition_thread(
     // 创建IIO设备（GPIO引脚根据实际硬件配置）
     let cnv_gpio = match channel_id {
         0 => Some(17),  // GPIO17 for channel 0
-        1 => Some(18),  // GPIO18 for channel 1  
-        2 => Some(19),  // GPIO19 for channel 2
+        // 1 => Some(18),  // GPIO18 for channel 1  
+        // 2 => Some(19),  // GPIO19 for channel 2
         _ => None,
     };
     
@@ -600,9 +600,9 @@ fn high_performance_acquisition_thread(
     
     // 创建高性能IIO设备
     let cnv_gpio = match channel_id {
-        0 => Some(17),
-        1 => Some(18),  
-        2 => Some(19),
+        0 => Some(0),
+        // 1 => Some(18),  
+        // 2 => Some(19),
         _ => None,
     };
     
