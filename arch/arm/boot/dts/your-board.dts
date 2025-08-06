@@ -1,7 +1,9 @@
 &spi1 {
     status = "okay";
-    dmas = <&dma 15>, <&dma 16>; // 指定DMA通道
-    dma-names = "tx", "rx";      // DMA通道名称
+
+    // 为每个AD7982配置独立的DMA通道
+    dmas = <&dma 15>, <&dma 16>;  // AD7982@0的TX和RX通道
+    dma-names = "tx0", "rx0";
     
     ad7982@0 {
         compatible = "adi,ad7982";
@@ -9,12 +11,20 @@
         spi-max-frequency = <10000000>;
         cnv-gpios = <&gpio1 10 GPIO_ACTIVE_HIGH>;
     };
+
+    dmas = <&dma 17>, <&dma 18>;  // AD7982@1的TX和RX通道
+    dma-names = "tx1", "rx1";
+    
     ad7982@1 {
         compatible = "adi,ad7982";
         reg = <1>;
         spi-max-frequency = <10000000>;
         cnv-gpios = <&gpio1 11 GPIO_ACTIVE_HIGH>;
     };
+
+    dmas = <&dma 19>, <&dma 20>;  // AD7982@2的TX和RX通道
+    dma-names = "tx2", "rx2";
+    
     ad7982@2 {
         compatible = "adi,ad7982";
         reg = <2>;
