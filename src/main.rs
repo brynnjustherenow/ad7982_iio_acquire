@@ -1490,7 +1490,7 @@ fn main() -> Result<()> {
         println!("   - {}/gps_data.bin (北京移动轨迹)", data_dir);
         println!("   - {}/metadata.json (采集元数据)", data_dir);
           let pwm_controller = PWMController::new(SAMPLES_PER_SECOND/5);
-          pwm_controller.setup_pwm_channel(0, 0)
+          pwm_controller.setup_pwm_channel(0, 0);
     } else {
         // 真实硬件模式的PWM配置
         let pwm_controller = PWMController::new(SAMPLES_PER_SECOND/5);
