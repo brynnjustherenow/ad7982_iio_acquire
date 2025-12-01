@@ -324,13 +324,6 @@ const CHANNELS: [&str; 3] = ["iio:device0", "iio:device1", "iio:device2"];
 const BUFFER_SIZE: usize = 100_000;         // 缓冲区大小
 ```
 
-### 扩展建议
-
-1. **增加通道数**: 修改 `CHANNELS` 数组和硬件连接
-2. **调整采样率**: 修改 `SAMPLES_PER_SECOND` 和 PWM 频率
-3. **数据压缩**: 添加实时数据压缩以节省存储空间
-4. **网络传输**: 添加 TCP/UDP 数据流传输功能
-
 ## 许可证
 
 本项目采用 MIT 许可证。详见 LICENSE 文件。
@@ -339,12 +332,5 @@ const BUFFER_SIZE: usize = 100_000;         // 缓冲区大小
 
 欢迎提交 Issue 和 Pull Request！
 
-## 联系方式
-
-如有问题，请通过以下方式联系：
-- GitHub Issues
-- Email: [your-email@example.com]
-
----
 
 **注意**: 本项目适用于工业级高速数据采集应用，请确保硬件连接正确，避免损坏设备。
